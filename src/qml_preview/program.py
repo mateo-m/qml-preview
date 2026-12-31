@@ -14,19 +14,23 @@ from . import qt
 from .build import NO_CONSOLE
 from .debugger import Debugger
 from .hot import IMPORT_PLACE, SCRIPTS, Cold
-from .preview import ERROR, LATE, NOTHING_OPEN, SINGLETON, Preview
+from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
-from .qt import QtCore, Signal
+from .qt import QtCore, Signal, wait
 from .window import Cover, create_window, read_texts
 
 HERE = Path(__file__).parent
 # Our own files, as the program sees them.
 OURS = ":/qml-preview/"
 IMPORT = f'import "qrc{OURS}runtime.js" as QmlPreviewRuntime;'
-# A program without the QML debugger says nothing about that.
-CONNECT_LIMIT = 30_000
+# `file:///C:/app/main.qml:12:5: Expected token`, with or without the column. An error of the whole file has no line.
+ERRORS = (re.compile(r"((?:file|qrc):\S.*?):(\d+)(?::(\d+))?:? (.+)"), re.compile(r"((?:file|qrc):\S.*?\.\w+)()(): (.+)"))
+# A program without the QML debugger says nothing about that, and one that waits for something else does not tell for what.
+START_LIMIT = 30_000
 # The engine reads a file one time. Under another name, it compiles the new text of `Main.qml` next to the old one: `Main__7.qml`.
 COPY = re.compile(r"__\d+(?=\.\w+$)")
+# On a disk, Qt 6 asks the system whether a file has this name. There, the next version is a whole folder of ours.
+NEXT = re.compile(rf"^{OURS}next/\d+/")
 
 
 def read_file(path):
@@ -49,6 +53,7 @@ class ProgramPreview(Preview):
         self.stopped.connect(self.hear_end)
         self.failed_late.connect(self.hear_late)
         self.copies, self.is_checking = 0, False
+        self.last_problem = describe("The program stopped.")
 
     def take(self, prepared):
         # The preview hears about a next version while it waits for the program.
@@ -56,10 +61,12 @@ class ProgramPreview(Preview):
         if self.is_busy:
             return
         self.is_busy = True
-        while self.next is not None:
-            prepared, self.next = self.next, None
-            super().take(prepared)
-        self.is_busy = False
+        try:
+            while self.next is not None:
+                prepared, self.next = self.next, None
+                super().take(prepared)
+        finally:
+            self.is_busy = False
 
     def set_title(self, text):
         self.window.setTitle(text)
@@ -136,9 +143,12 @@ class ProgramPreview(Preview):
 
     def check(self, names):
         self.copies += 1
+        if not self.root.startswith(":"):
+            self.compile([f"{OURS}next/{self.copies}/{name}" for name in names if name.endswith((".qml", *SCRIPTS))])
+            return
         copies = [f"{stem}__{self.copies}{dot}{end}" for name in names if name.endswith((".qml", *SCRIPTS)) for stem, dot, end in [name.rpartition(".")]]
         try:
-            self.compile(copies)
+            self.compile([self.root + copy for copy in copies])
         except Broken:
             # Each of them saw the old text of the others.
             if len(copies) > 1:
@@ -151,14 +161,15 @@ class ProgramPreview(Preview):
         try:
             self.debugger.forget_files()
             # Qt compiles a singleton together with the first file that uses it.
-            self.compile(sorted(path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*.qml") if not SINGLETON.search(path.read_bytes())))
+            self.compile(sorted(self.root + path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*.qml")
+                                if not SINGLETON.search(path.read_bytes())))
         finally:
             self.is_checking = False
             self.debugger.forget_files()
 
-    def compile(self, names):
+    def compile(self, paths):
         """Let the open program compile these files, and raise the first error."""
-        urls = [f"qrc{self.root}{name}" if self.root.startswith(":") else QtCore.QUrl.fromLocalFile(self.root + name).toString() for name in names]
+        urls = [f"qrc{path}" if path.startswith(":") else QtCore.QUrl.fromLocalFile(path).toString() for path in paths]
         if self.config.keeper:
             urls.append(f"qrc{OURS}keeper/{self.config.keeper.name}")
         words = self.evaluate("""%s.map(function (url) {
@@ -167,7 +178,7 @@ class ProgramPreview(Preview):
             catch (error) { return error.qmlErrors.map(function (one) { return one.fileName + ":" + one.lineNumber + ":" + one.columnNumber + ": " + one.message; }).join("\\n"); }
         }, this).filter(Boolean)[0]""" % json.dumps(urls))
         if words:
-            raise Broken(self.find_place(words.splitlines()))
+            raise Broken(self.find_place(words.splitlines()) or describe(words))
 
     def apply(self, job):
         # It keeps each file that it read, also the pictures.
@@ -176,11 +187,11 @@ class ProgramPreview(Preview):
 
     def find_error(self, lines):
         """The path, message, line and column in the last line with a place. Those before it tell which files wait for that one."""
-        for line in reversed(lines):
-            if found := ERROR.search(line):
+        for error in ERRORS:
+            if found := next(filter(None, map(error.search, reversed(lines))), None):
                 url, row, column, message = found.groups()
                 path = url.removeprefix("qrc") if url.startswith("qrc") else QtCore.QUrl(url).toLocalFile()
-                return COPY.sub("", path.removeprefix(self.root or "")), message, int(row), int(column or 0)
+                return COPY.sub("", NEXT.sub("", path).removeprefix(self.root or "")), message, int(row or 0), int(column or 0)
         return None
 
     def find_place(self, lines):
@@ -194,6 +205,9 @@ class ProgramPreview(Preview):
     def find_file(self, path):
         """What the program reads at `path`: bytes, the names in a folder, or None for its own file."""
         if f"{path}/".startswith(OURS):
+            if next_folder := NEXT.match(f"{path}/"):
+                # Qt 6 asks for `folder//File.qml`.
+                return read_file(self.folder / f"{path}/"[next_folder.end():].strip("/").replace("//", "/"))
             name = path[len(OURS):]
             file = HERE / name
             if self.config.keeper and f"{name}/".startswith("keeper/"):
@@ -252,22 +266,19 @@ class ProgramPreview(Preview):
 
     def find_page(self):
         """Wait until the program made the root object of the app."""
-        loop, limit = QtCore.QEventLoop(), QtCore.QTimer(singleShot=True)
-        for signal in (self.debugger.connected, self.debugger.changed, self.stopped, limit.timeout):
-            signal.connect(loop.quit)
-        limit.start(CONNECT_LIMIT)
-        while True:
-            loop.exec()
+        limit = self.debugger.start_limit = QtCore.QDeadlineTimer(START_LIMIT)
+        while wait([self.debugger.connected, self.debugger.changed, self.stopped], limit.remainingTime()):
             if not self.process:
                 raise Broken(self.last_problem)
             if self.debugger.is_connected:
-                limit.stop()
                 # Without an answer, the program stopped, and `stopped` follows.
                 with suppress(RuntimeError):
                     if self.root and (page := self.debugger.find_object(self.root + self.config.entry.as_posix())) is not None:
+                        self.debugger.start_limit = None
                         return page
-            elif not limit.isActive():
-                raise Broken(describe("The program does not talk with the preview. Build it with QT_QML_DEBUG, and let it read its arguments."))
+        if self.debugger.is_connected:
+            raise Broken(describe(f"The program did not open {self.config.entry} in {START_LIMIT // 1000} seconds."))
+        raise Broken(describe("The program does not talk with the preview. Build it with QT_QML_DEBUG, and let it read its arguments."))
 
     def listen(self, process):
         for line in process.stdout:
@@ -277,7 +288,9 @@ class ProgramPreview(Preview):
             if late:
                 self.failed_late.emit(reason.strip())
         process.wait()
-        self.stopped.emit(process)
+        # When the preview closes, it can be gone before the last line of the program.
+        with suppress(RuntimeError):
+            self.stopped.emit(process)
 
     def hear_end(self, process):
         if process is not self.process:

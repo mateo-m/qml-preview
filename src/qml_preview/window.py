@@ -180,6 +180,14 @@ class WindowPreview(Preview):
             raise RuntimeError(NOTHING_OPEN)
         return evaluate(self.page, words)
 
+    def apply(self, job):
+        # An update looks at all the items of the window. On Qt 5.15, the bindings of an item stop when an engine that saw it goes away.
+        self.cover.setParentItem(None)
+        try:
+            return super().apply(job)
+        finally:
+            self.cover.setParentItem(self.window.contentItem())
+
     def read_texts(self):
         return read_texts(self.window)
 
@@ -242,16 +250,16 @@ class WindowPreview(Preview):
         runtime.setData(f'import QtQml 2.15; import "{address}" as Runtime; QtObject {{ property var it: Runtime.shared }}'.encode(), QtCore.QUrl())
         engine.runtime = runtime.create()
         engine.warnings.connect(self.hear_warnings)
-        # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
-        entry = parts.get(str(folder / self.config.entry))
-        if not entry:
-            raise Broken(self.find_missing_entry())
+        entry = parts[str(folder / self.config.entry)]
         if self.hot.has_new_font:
             (QtGui.QFontDatabase() if qt.version == 5 else QtGui.QFontDatabase).removeAllApplicationFonts()
             self.hot.has_new_font = False
         page = entry.beginCreate(engine.rootContext())
         if not page:
             raise Broken(self.find_place(entry.errors()))
+        if not isinstance(page, (QtQuick.QQuickItem, QtQuick.QQuickWindow)):
+            delete(page)
+            raise Broken(self.find_problem(str(self.config.entry), "The root object of the app must be an item or a window."))
         return engine, entry, page, parts.get(str(self.config.keeper))
 
     def find_place(self, errors):

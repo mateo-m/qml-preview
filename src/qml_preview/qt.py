@@ -32,6 +32,25 @@ def choose(wanted):
     version = wanted
 
 
+def wait(signals, limit):
+    """Wait until one of the signals comes. After `limit` milliseconds, or when the application stops, the answer is False."""
+    heard, loop, timer = [], QtCore.QEventLoop(), QtCore.QTimer(singleShot=True)
+
+    def hear(*_):
+        heard.append(True)
+        loop.quit()
+
+    for signal in signals:
+        signal.connect(hear)
+    timer.timeout.connect(loop.quit)
+    timer.start(max(0, limit))
+    loop.exec()
+    timer.stop()
+    for signal in signals:
+        signal.disconnect(hear)
+    return bool(heard)
+
+
 def evaluate(scope, words):
     """The value of a QML expression that sees what `scope` sees."""
     question = QtQml.QQmlExpression(QtQml.QQmlEngine.contextForObject(scope), scope, words)

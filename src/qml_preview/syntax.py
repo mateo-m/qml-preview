@@ -9,14 +9,15 @@ TOKEN = re.compile(r"""
     | (?P<number>0[xXbBoO][\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)
     | (?P<word>[^\W\d$][\w$]*|\$[\w$]*)
     | (?P<text>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
-    | (?P<sign>=>|\+\+|--|[^\s\w"'])
+    | (?P<sign>=>|\+\+|--|[=!]==?|(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^<>])=|&&|\|\||\?\?|\?\.(?!\d)|[^\s\w"'])
 """, re.VERBOSE | re.DOTALL)
 REGEX = re.compile(r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/\w*")
 # After one of these words, an expression goes on.
 OPERATORS = {"await", "case", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"}
 MODIFIERS = {"default", "final", "override", "readonly", "required", "virtual"}
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
-HANDLER = re.compile(r"on_*[A-Z]\w*")
+# These begin a statement that is no expression.
+STATEMENTS = {"do", "for", "if", "switch", "throw", "try", "while", "with"}
 
 
 class Unreadable(Exception):
@@ -30,6 +31,8 @@ class Token:
     start: int
     end: int
     is_on_new_line: bool
+    # The words in the `${}` of a template.
+    inner: list = field(default_factory=list)
 
     @property
     def ends_expression(self):
@@ -47,6 +50,8 @@ class Function:
     first: int
     start: int
     end: int
+    # An arrow function whose body is an expression, without braces.
+    is_expression: bool = False
 
 
 @dataclass(eq=False)
@@ -57,6 +62,9 @@ class Value:
     text: str = ""
     is_literal: bool = False
     is_block: bool = False
+    is_statement: bool = False
+    # A binding can also be statements, and then its value is the one of the last statement. Only a `return` at the end tells it.
+    has_result: bool = True
     # Of a handler that is written as a function.
     function: Function | None = None
     nodes: list = field(default_factory=list)
@@ -85,6 +93,8 @@ class Node:
     # What the parent does with it: "child", "value" or "component".
     role: str = "child"
     uid: int = -1
+    # The `uid` of the part that a hot update made, with this object in it.
+    part: int = 0
 
     def walk(self):
         yield self
@@ -108,10 +118,20 @@ class Document:
     # Where words stand that name a member, and not a value.
     labels: set
     functions: dict = field(default_factory=dict)
+    # What `trace.py` found in it.
+    regions: list | None = None
+    # Whether a hot update made it the open version, with objects that have numbers of an old one.
+    is_changed: bool = False
 
     @cached_property
     def starts(self):
         return [token.start for token in self.tokens]
+
+    @cached_property
+    def scripts(self):
+        """The names that a QML file gives to the scripts it imports."""
+        words = [token.text for token in self.tokens[:len(self.head)]]
+        return {words[at + 2] for at, word in enumerate(words[:-2]) if self.root and word.endswith(('.js"', '.mjs"')) and words[at + 1] == "as"}
 
     def find_tokens(self, start, end):
         return self.tokens[bisect_left(self.starts, start):bisect_left(self.starts, end)]
@@ -124,7 +144,7 @@ class Document:
         """The names that the code there looks up. A member of something else, as in `a.name`, is none."""
         first = bisect_left(self.starts, start)
         return {token.text for at, token in enumerate(self.tokens[first:bisect_left(self.starts, end)], first)
-                if token.kind == "word" and token.start not in self.labels and not (at and self.tokens[at - 1].text == ".")}
+                if token.kind == "word" and token.start not in self.labels and not (at and self.tokens[at - 1].text in (".", "?."))}
 
     @cached_property
     def nodes(self):
@@ -132,34 +152,32 @@ class Document:
 
     @cached_property
     def ids(self):
-        return {node.id for node in self.nodes if node.id}
-
-    @cached_property
-    def bodies(self):
-        """The code of the functions of each name."""
-        bodies = {}
-        for functions in (self.functions, *(node.functions for node in self.nodes)):
-            for name, function in functions.items():
-                bodies.setdefault(name, []).extend(self.find_tokens(function.start, function.end))
-        return bodies
+        return {node.id: node for node in self.nodes if node.id}
 
     def find_line(self, at):
         return self.text.count("\n", 0, at) + 1
 
 
 def read_template(text, at):
-    """The end of the template literal that starts at `at`."""
-    at += 1
+    """The end of the template literal that starts at `at`, and the words in it."""
+    at, inner = at + 1, []
     while at < len(text):
         if text[at] == "\\":
             at += 2
         elif text[at] == "`":
-            return at + 1
+            return at + 1, inner
         elif text.startswith("${", at):
-            at = read_tokens(text, at + 2, is_inner=True)[-1].end
+            tokens = read_tokens(text, at + 2, is_inner=True)
+            at = tokens[-1].end
+            inner += list_all(tokens[:-1])
         else:
             at += 1
     raise Unreadable("a template without an end")
+
+
+def list_all(tokens):
+    """The tokens, each with those in it."""
+    return [part for token in tokens for part in (token, *token.inner)]
 
 
 def read_tokens(text, at=0, is_inner=False):
@@ -168,19 +186,19 @@ def read_tokens(text, at=0, is_inner=False):
         found = TOKEN.match(text, at)
         if not found:
             raise Unreadable(f"the character {text[at]!r}")
-        kind, end = found.lastgroup, found.end()
+        kind, end, inner = found.lastgroup, found.end(), []
         if kind == "space":
             is_on_new_line = is_on_new_line or "\n" in found.group()
             at = end
             continue
         sign = found.group()
         if sign == "`":
-            kind, end = "text", read_template(text, at)
-        elif sign == "/" and not (tokens and tokens[-1].ends_expression):
+            kind, (end, inner) = "text", read_template(text, at)
+        elif sign[0] == "/" and not (tokens and tokens[-1].ends_expression):
             if not (found := REGEX.match(text, at)):
                 raise Unreadable("a regular expression")
             kind, end = "text", found.end()
-        tokens.append(Token(kind, text[at:end], at, end, is_on_new_line))
+        tokens.append(Token(kind, text[at:end], at, end, is_on_new_line, inner))
         depth += (sign == "{") - (sign == "}")
         if is_inner and depth < 0:
             return tokens
@@ -249,7 +267,7 @@ class Parser:
         root = self.read_object()
         if self.at < len(self.tokens):
             raise Unreadable(f"{self.peek()!r} after the root object")
-        return Document(self.text, self.tokens, head, top, root, self.labels)
+        return Document(self.text, list_all(self.tokens), head, top, root, self.labels)
 
     def starts_object(self):
         ahead = 0
@@ -390,7 +408,9 @@ class Parser:
         is_block = self.peek() == "{"
         self.skip_statement()
         tokens = self.tokens[first:self.at]
-        if tokens and tokens[-1].text == ";":
+        is_statement = bool(tokens) and tokens[0].text in STATEMENTS
+        # In a statement, the ";" is a part of it.
+        if tokens and tokens[-1].text == ";" and not is_statement:
             tokens.pop()
         if not tokens:
             raise Unreadable("a property without a value")
@@ -398,7 +418,20 @@ class Parser:
         signs = [token for token in tokens if token.text != "-"]
         is_literal = len(signs) == 1 and (signs[0].kind in ("number", "text") and signs[0].text[0] not in "`/"
                                           or signs[0].text in ("true", "false"))
-        return Value(start, end, self.text[start:end], is_literal, is_block, self.find_function(first, end))
+        has_result = self.ends_with_return(first) if is_block else not is_statement
+        return Value(start, end, self.text[start:end], is_literal, is_block, is_statement, has_result, self.find_function(first, end))
+
+    def ends_with_return(self, first):
+        after, self.at, word = self.at, first + 1, ""
+        try:
+            while self.peek() != "}":
+                word = self.peek()
+                self.skip_statement()
+            return word == "return"
+        except Unreadable:
+            return False
+        finally:
+            self.at = after
 
     def find_function(self, first, end):
         """The function that is the whole value from the token `first` to the place `end`."""
@@ -414,8 +447,12 @@ class Parser:
                     return None
                 params = self.at
                 self.take() if self.is_word() else self.skip_group()
-                if self.peek() != "=>" or self.peek(1) != "{":
+                if self.peek() != "=>":
                     return None
+                if self.peek(1) != "{":
+                    words = self.slice(params)
+                    self.take()
+                    return Function("", self.slice(first), words, self.tokens[first].start, self.tokens[self.at].start, end, True)
                 self.at = params
                 function = self.read_body(first)
             return function if self.tokens[self.at - 1].end == end else None
@@ -511,4 +548,4 @@ def read_script(text):
             parser.skip_group()
         else:
             parser.take()
-    return Document(text, parser.tokens, head, 0, None, parser.labels, functions)
+    return Document(text, list_all(parser.tokens), head, 0, None, parser.labels, functions)

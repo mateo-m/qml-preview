@@ -1,8 +1,12 @@
-"""The example in C++. It needs a built program: `pytest --program <file>`, with the libraries of Qt on the PATH."""
+"""Programs. The example in C++ needs a built one: `pytest --program <file>`, with the libraries of Qt on the PATH."""
+import sys
+from pathlib import Path
+from time import monotonic
+
 import pytest
 from conftest import EXAMPLE, App
 
-from qml_preview import qt
+from qml_preview import program, qt
 from qml_preview.check import open_hidden
 from qml_preview.qt import QtCore
 
@@ -17,6 +21,67 @@ def tasks(tmp_path, pytestconfig):
     app = App(tmp_path / "tasks", EXAMPLE / "tasks")
     app.configure(program=[program])
     return app
+
+
+@pytest.fixture
+def small(app):
+    """An app that `small_program.py` runs. PyQt5 has nothing that turns on the debugger of Qt."""
+    if qt.version == 5:
+        pytest.skip("Needs PySide6")
+    app.write("app/main.qml", '''import QtQuick 2.15
+import QtQuick.Window 2.15
+
+Window {
+	visible: true
+	width: 100
+	height: 120
+	Text { text: "good" }
+}
+''')
+
+    def use(mode):
+        app.configure(keeper=None, program=[sys.executable, str(Path(__file__).with_name("small_program.py")), mode])
+        return app
+    return use
+
+
+def test_an_object_that_the_program_can_find_stays_until_a_new_start(small):
+    app = small("disk")
+    app.change("app/main.qml", 'Text { text: "good" }', 'Text { text: "good" }\n\tItem { Text { objectName: "found"; text: "old" } }')
+    with open_hidden(app.folder) as check:
+        app.change("app/main.qml", '\n\tItem { Text { objectName: "found"; text: "old" } }', "")
+        check.wait_until(lambda: len(check.updates) == 2, "No update", 10)
+        assert check.updates[-1] == "opened again: the program can find the changed object by its name"
+
+
+@pytest.mark.parametrize("mode", ["disk", "own"])
+def test_a_program_stays_when_its_entry_goes(small, mode):
+    app = small(mode)
+    with open_hidden(app.folder) as check:
+        good = (app.folder / "app/main.qml").read_text()
+        app.change("app/main.qml", '"good"', '"new"')
+        check.wait_until(lambda: check.sees("new"), "No update", 5)
+        assert check.updates == ["opened", "hot update"]
+        process = check.preview.process
+        (app.folder / "app/main.qml").unlink()
+        check.wait_until(lambda: check.problem, "No card", 5)
+        assert "The app has no main.qml" in check.problem["message"]
+        assert check.preview.process is process
+        assert check.sees("new")
+        app.write("app/main.qml", good.replace("width: 100", "width: 100 100"))
+        check.wait_until(lambda: check.problem and check.problem["place"].partition("main.qml")[2].startswith(":6"), "No place", 5)
+        app.write("app/main.qml", good.replace("good", "better"))
+        check.wait_until(lambda: check.sees("better"), "No version after the error", 10)
+        assert not check.problem
+
+
+def test_a_program_that_opens_nothing_gets_a_card(small, monkeypatch):
+    monkeypatch.setattr(program, "START_LIMIT", 2000)
+    app, start = small("nothing"), monotonic()
+    with open_hidden(app.folder) as check:
+        assert check.problem
+        assert not check.page
+        assert monotonic() - start < 10
 
 
 def test_shows_the_types_of_the_program(tasks):
@@ -86,6 +151,19 @@ def test_a_late_part_that_cannot_get_its_update_starts_the_program_again(tasks):
         check.evaluate("late.active = true")
         check.wait_until(lambda: len(check.updates) == 3, "The late part stays old")
         assert check.updates[1:] == ["hot update", "opened again: color is an id and a property"]
+
+
+def test_the_program_stays_when_its_entry_goes(tasks):
+    with open_hidden(tasks.folder) as check:
+        process, good = check.preview.process, (tasks.folder / "qml/Main.qml").read_text(encoding="utf-8")
+        check.evaluate("draft.text = 'Half a task'")
+        (tasks.folder / "qml/Main.qml").unlink()
+        check.wait_for_text("Update failed")
+        assert "which is the `entry` of preview.json" in check.problem["message"]
+        assert check.preview.process is process
+        tasks.write("qml/Main.qml", good)
+        check.wait_until(lambda: not check.problem, "The card stays")
+        assert check.sees("Half a task")
 
 
 def test_a_file_that_was_missing_can_come_later(tasks):

@@ -75,6 +75,8 @@ If the program stops with an error, the card shows its last lines. Save a file t
 
 ## Limits
 
+- The preview does not see what your C++ code reads. If you change an object with an `objectName`, or delete one, the program starts again, because C++ can find that object. Other C++ code that keeps a value of QML from the start can have an old one after a hot update.
+- The program must make the root object within 30 seconds after its start. If it does not, the card says so, and the next save starts it again.
 - The program must have one QML engine.
 - The program can forget its compiled files: on Qt 5.15 one time after the start, and on both versions after an error in a save of more than one file. A page that opens later then has its own copy of the variables in a `.pragma library` script.
 - The preview talks to the program over a local socket that only your user account can open. The debugger can run any JavaScript in the app, thus never put `QT_QML_DEBUG` in a release.

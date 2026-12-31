@@ -16,9 +16,6 @@ from .qt import QtCore
 # In the message of an update that failed in a component that came late.
 LATE = "qml-preview: "
 NOTHING_OPEN = "No version of the app is open"
-# `file:///C:/app/main.qml:12:5: Expected token`, with or without the column.
-ERROR = re.compile(r"((?:file|qrc):\S.*?):(\d+)(?::(\d+))?:? (.+)")
-
 
 # Qt 5.15 cannot compile such a file alone, and then also refuses it to the files that use it.
 SINGLETON = re.compile(rb"^\s*pragma\s+Singleton\b;?", re.MULTILINE)
@@ -69,7 +66,7 @@ class Preview(QtCore.QObject):
     def __init__(self, config, data):
         super().__init__()
         self.config, self.folder = config, data / sha256(str(config.file).encode()).hexdigest()[:12]
-        self.hot = Hot(self.folder, self.folder.with_name(f"{self.folder.name}-running"))
+        self.hot = Hot(self.folder, self.folder.with_name(f"{self.folder.name}-running"), config.entry.as_posix(), bool(config.program))
         self.problem, self.files, self.opened_keeper, self.state = None, {}, b"", ""
         # What each version did: "hot update", "opened", or "opened again: " with the reason.
         self.updates = []
@@ -100,7 +97,10 @@ class Preview(QtCore.QObject):
         return not self.live.stop.is_set()
 
     def read_keeper(self):
-        return self.config.keeper.read_bytes() if self.config.keeper else b""
+        try:
+            return self.config.keeper.read_bytes() if self.config.keeper else b""
+        except OSError:
+            raise Broken(describe("The state keeper is not there. Put it back, or remove `keeper` from preview.json.", self.config.keeper)) from None
 
     def find_problem(self, name, message, line=0, column=0):
         """The problem at a place in the file `name` of the app, or in a file outside it."""
@@ -115,9 +115,6 @@ class Preview(QtCore.QObject):
             path = next((place for place in reversed(places) if place.is_file()), self.files.get(path.as_posix(), self.folder / path))
         return describe(message, path, line, column)
 
-    def find_missing_entry(self):
-        return describe(f"The app has no {self.config.entry}, which is the `entry` of preview.json.")
-
     def take(self, prepared):
         """Open the version that the live thread prepared, or show its problem."""
         if not self.is_open():
@@ -126,9 +123,9 @@ class Preview(QtCore.QObject):
         try:
             if isinstance(prepared, Broken):
                 raise prepared
-            self.files = prepared
+            self.files, keeper = prepared, self.read_keeper()
             before = write_version(prepared, self.folder)
-            if before or not self.is_loaded() or self.read_keeper() != self.opened_keeper:
+            if before or not self.is_loaded() or keeper != self.opened_keeper:
                 try:
                     if not self.is_loaded():
                         done = "opened"
@@ -143,9 +140,13 @@ class Preview(QtCore.QObject):
                 self.tell(start, done)
             self.show_problem(None)
         except Broken as broken:
-            self.show_problem(broken.problem)
+            if self.is_open():
+                self.show_problem(broken.problem)
 
     def open(self):
+        # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
+        if self.config.entry.as_posix() not in self.hot.list_names():
+            raise Broken(describe(f"The app has no {self.config.entry}, which is the `entry` of preview.json."))
         self.load()
         self.hot.is_open = True
 

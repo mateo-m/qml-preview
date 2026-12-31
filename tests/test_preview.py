@@ -134,10 +134,11 @@ def test_new_and_deleted_files(app):
         check.wait_until(lambda: not check.problem and not check.sees("Extra"), "The deleted part stays")
 
 
-def test_a_changed_picture_replaces_the_old_one(app):
+@pytest.mark.parametrize("more", ["", "; cache: false"])
+def test_a_changed_picture_replaces_the_old_one(app, more):
     picture = app.folder / "app/dot.png"
     make_dot(picture, "#ff0000")
-    app.change("app/main.qml", "    FocusScope {", '    Image { id: dot; source: "dot.png" }\n    FocusScope {')
+    app.change("app/main.qml", "    FocusScope {", f'    Image {{ id: dot; source: "dot.png"{more} }}\n    FocusScope {{')
     with open_hidden(app.folder) as check:
         assert read_corner(check) == "#ff0000"
         make_dot(picture, "#0000ff")
@@ -217,6 +218,30 @@ def test_a_change_of_the_state_keeper_is_followed(app):
         assert check.sees("Count 10")
         app.write("preview/State.qml", "Item {")
         assert "preview/State.qml:1" in wait_for_card(check)["place"]
+
+
+def test_a_deleted_state_keeper_is_named(app):
+    keeper = (app.folder / "preview/State.qml").read_text()
+    with open_hidden(app.folder) as check:
+        check.press(UP)
+        page = check.page
+        (app.folder / "preview/State.qml").unlink()
+        app.change("app/main.qml", '"Count "', '"Total "')
+        assert "The state keeper is not there" in wait_for_card(check)["message"]
+        assert check.page is page
+        app.write("preview/State.qml", keeper)
+        check.wait_for_text("Total 1")
+        assert not check.problem
+
+
+def test_a_root_that_shows_nothing_keeps_the_open_version(app):
+    with open_hidden(app.folder) as check:
+        page, good = check.page, (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", "import QtQml 2.15\n\nQtObject {}\n")
+        assert wait_for_card(check)["message"] == "The root object of the app must be an item or a window."
+        assert check.page is page
+        app.write("app/main.qml", good)
+        check.wait_until(lambda: not check.problem, "The card stays")
 
 
 def test_a_missing_entry_is_named(app):

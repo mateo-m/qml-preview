@@ -8,7 +8,7 @@ from struct import calcsize, pack, unpack
 from urllib.parse import quote
 from uuid import uuid4
 
-from .qt import QtCore, QtNetwork, Signal
+from .qt import QtCore, QtNetwork, Signal, wait
 
 SERVICES = ("QmlPreview", "QmlDebugger")
 # The commands of the QmlPreview service.
@@ -17,6 +17,8 @@ FILE, LOAD, REQUEST, ERROR, RERUN, DIRECTORY, CLEAR_CACHE = range(7)
 TEXT = 10
 # A file that opens nothing. The service of Qt 5.15 opens the first QML file that it gets a second time, thus it gets this one.
 BAD_FILE = ":/qml-preview/bad.qml"
+# A program that is busy for longer does not answer any more.
+ANSWER_LIMIT = 30_000
 
 
 def write_data(data):
@@ -64,6 +66,8 @@ class Debugger(QtCore.QObject):
         super().__init__(parent)
         self.find_file, self.socket, self.data, self.answers, self.query = find_file, None, b"", {}, 0
         self.is_connected, self.refused = False, set()
+        # The time of the whole start, until the program has its page.
+        self.start_limit = None
         self.server = QtNetwork.QLocalServer(self)
         self.server.setSocketOptions(QtNetwork.QLocalServer.UserAccessOption)
         if not self.server.listen(f"qml-preview-{uuid4().hex}"):
@@ -141,14 +145,13 @@ class Debugger(QtCore.QObject):
     def ask(self, kind, data=b""):
         """Ask the QML debugger of the program, and wait for its answer."""
         self.query += 1
-        query, loop = self.query, QtCore.QEventLoop()
-        self.socket.readyRead.connect(loop.quit)
-        self.lost.connect(loop.quit)
+        query, limit = self.query, self.start_limit or QtCore.QDeadlineTimer(ANSWER_LIMIT)
         self.send("QmlDebugger", write_data(write_data(kind) + pack(">i", query) + data))
         while query not in self.answers:
             if self.socket.state() != QtNetwork.QLocalSocket.ConnectedState:
                 raise RuntimeError("The program stopped")
-            loop.exec()
+            if not wait([self.socket.readyRead, self.lost], limit.remainingTime()):
+                raise RuntimeError("The program does not answer")
         return self.answers.pop(query)
 
     def find_object(self, path):

@@ -1,6 +1,6 @@
 # Keep your place over a new start
 
-Many saves are [hot updates](hot-reload.md), and those keep all the state. The others make a new copy of your app, and all its properties go back to their first values. A state keeper is a QML file that takes what you want to keep from the old copy, and puts it in the new one.
+Many saves are [hot updates](hot-reload.md), and those keep the state. The others make a new copy of your app, and all its properties go back to their first values. A state keeper is a QML file that takes what you want to keep from the old copy, and puts it in the new one.
 
 ## Write a state keeper
 
