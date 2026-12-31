@@ -98,6 +98,25 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build
+      - name: Install the libraries that Qt opens
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends libdbus-1-3 libegl1 libfontconfig1 libgl1 libglib2.0-0t64 libxkbcommon0
+      - run: uv sync --locked --extra qt5
+      - id: lock
+        run: echo "wiki=$(jq -r .wiki wiki.lock.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}.wiki
+          ref: ${{ steps.lock.outputs.wiki }}
+          path: .wiki
+      - run: bun run wiki eval
+      - run: bun run wiki check
+        env:
+          QT5_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          QT_QPA_PLATFORM: offscreen
+          # The runners have no OpenGL.
+          QT_QUICK_BACKEND: software
       - run: bun pm pack
       - run: uv build --wheel --out-dir build
       - name: Check that both packages have one version

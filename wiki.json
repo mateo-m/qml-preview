@@ -1,0 +1,63 @@
+{
+  "api": [
+    {
+      "qml": "src/qml_preview/stand_ins/fbx/application"
+    },
+    {
+      "qml": "src/qml_preview/stand_ins/fbx/system"
+    },
+    {
+      "exports": "npm/index.ts"
+    },
+    {
+      "inventory": [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "tools/inventory.py"
+      ]
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "qml_preview",
+        "--help"
+      ],
+      "name": "qml-preview"
+    }
+  ],
+  "ignore": [
+    "tests",
+    "example",
+    "tools"
+  ],
+  "internal": [
+    "Settings.load",
+    "Settings.findArgument",
+    "Settings.readSaved"
+  ],
+  "external": {
+    "Qt": [
+      "StackView",
+      "ApplicationWindow"
+    ],
+    "uv": [
+      "uvx"
+    ],
+    "watchfiles": [
+      "node_modules"
+    ]
+  },
+  "examples": {
+    "header": "import QtQuick 2.15",
+    "standIns": "src/qml_preview/stand_ins",
+    "unchecked": [
+      "cmake"
+    ]
+  }
+}

@@ -5,3 +5,6 @@ node_modules/
 build/
 dist/
 *.tgz
+!vendor/*.tgz
+.wiki/
+.wiki-examples-*/

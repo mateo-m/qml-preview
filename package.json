@@ -2,7 +2,7 @@
   "name": "qml-preview",
   "version": "0.1.0",
   "description": "Stand-ins for the fbx QML modules, and a helper for the build command of qml-preview",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": { "type": "git", "url": "git+ssh://git@github.com/mateo-m/qml-preview.git" },
   "type": "module",
   "engines": { "bun": ">=1.4.5" },
@@ -13,11 +13,13 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "bun test tests/npm"
+    "test": "bun test tests/npm",
+    "wiki": "wiki-check"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",
     "esbuild": "0.28.2",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "wiki-check": "file:vendor/wiki-check-0.1.0.tgz"
   }
 }

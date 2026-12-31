@@ -40,16 +40,22 @@ def show_error(error):
         print(error, file=sys.stderr)
 
 
+USAGE = """qml-preview <app>
+       qml-preview install <app> [--to <folder>]
+       qml-preview --version"""
+
+
 def main():
     words = sys.argv[1:]
     is_install = words[:1] == ["install"]
     parser = ArgumentParser(
         prog="qml-preview install" if is_install else "qml-preview",
+        usage=None if is_install else USAGE,
         description="Make shortcuts for the preview of an app." if is_install else
-        "Open the live preview of a QML app. `qml-preview install <app>` makes shortcuts for it.")
-    parser.add_argument("app", help="a preview.json, or the folder that contains it")
+        "Open the live preview of a QML app. `install` makes shortcuts for it.")
+    parser.add_argument("app", metavar="<app>", help="a preview.json, or the folder that contains it")
     if is_install:
-        parser.add_argument("--to", metavar="FOLDER", help="write the shortcut there, not on the desktop and in the Start menu")
+        parser.add_argument("--to", metavar="<folder>", help="write the shortcut there, not on the desktop and in the Start menu")
     else:
         parser.add_argument("--version", action="version", version=version("qml-preview"))
     asked = parser.parse_args(words[1:] if is_install else words)

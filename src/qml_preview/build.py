@@ -1,4 +1,4 @@
-"""Talk to the build command of an app. `docs/build-command.md` describes the protocol."""
+"""Talk to the build command of an app. The wiki page "The build command" describes the protocol."""
 import json
 import subprocess
 import sys
