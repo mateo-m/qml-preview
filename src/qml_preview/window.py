@@ -8,15 +8,10 @@ from pathlib import Path
 from shutil import copyfile
 from time import perf_counter, strftime
 
-import PyQt5
-from PyQt5 import QtQuick, sip
-from PyQt5.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, QStandardPaths, Qt, QTimer, QUrl, QVariant
-from PyQt5.QtGui import QColor, QCursor, QGuiApplication, QIcon, QImage, QKeyEvent
-from PyQt5.QtQml import QQmlComponent, QQmlEngine, QQmlExpression, QQmlFileSelector
-
-from . import stand_ins_folder
+from . import qt, stand_ins_folder
 from .live import Live
 from .problem import Broken, describe
+from .qt import QtCore, QtGui, QtQml, QtQuick, delete, evaluate, qml_folder
 from .store import Store
 
 KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F11 Full screen"
@@ -24,7 +19,7 @@ KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F11 F
 RESTORE_LIMIT = 10_000
 
 
-class Remote(QObject):
+class Remote(QtCore.QObject):
     """Turn the keys of a computer into those of the remote."""
 
     def __init__(self, preview):
@@ -32,22 +27,22 @@ class Remote(QObject):
         self.preview = preview
 
     def eventFilter(self, target, event):
-        if event.type() not in (QEvent.KeyPress, QEvent.KeyRelease) or not isinstance(target, QtQuick.QQuickWindow):
+        if event.type() not in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) or not isinstance(target, QtQuick.QQuickWindow):
             return False
-        if event.key() == Qt.Key_Escape and self.preview.problem:
-            if event.type() == QEvent.KeyPress:
+        if event.key() == QtCore.Qt.Key_Escape and self.preview.problem:
+            if event.type() == QtCore.QEvent.KeyPress:
                 self.preview.show_problem(None)
             return True
-        if event.key() == Qt.Key_F11:
-            if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+        if event.key() == QtCore.Qt.Key_F11:
+            if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
                 if target.visibility() == target.FullScreen:
                     target.showNormal()
                 else:
                     target.showFullScreen()
             return True
-        if event.key() != Qt.Key_F2:
+        if event.key() != QtCore.Qt.Key_F2:
             return False
-        QCoreApplication.sendEvent(target, QKeyEvent(event.type(), Qt.Key_Menu, Qt.NoModifier))
+        QtCore.QCoreApplication.sendEvent(target, QtGui.QKeyEvent(event.type(), QtCore.Qt.Key_Menu, QtCore.Qt.NoModifier))
         return True
 
 
@@ -56,20 +51,20 @@ class Pictures(QtQuick.QQuickImageProvider):
         super().__init__(QtQuick.QQuickImageProvider.Image)
         self.last = None
 
-    def requestImage(self, _number, _size):
-        return self.last, self.last.size()
+    def requestImage(self, *_):
+        return (self.last, self.last.size()) if qt.version == 5 else self.last
 
 
 def create_window(is_hidden):
     window = QtQuick.QQuickWindow()
-    window.setColor(QColor("black"))
+    window.setColor(QtGui.QColor("black"))
     if is_hidden:
-        window.setFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput)
+        window.setFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput)
         window.setGeometry(-30000, -30000, 1280, 720)
         # A window without the focus of the desktop gives none to its page.
         window.contentItem().forceActiveFocus()
         return window
-    room = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
+    room = (QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or QtGui.QGuiApplication.primaryScreen()).availableGeometry()
     width = min(1280, room.width() - 40, (room.height() - 80) * 16 // 9)
     window.setMinimumWidth(800)
     window.setMinimumHeight(450)
@@ -110,7 +105,7 @@ def write_version(files, folder):
     return before
 
 
-class Preview(QObject):
+class Preview(QtCore.QObject):
     """A new version opens on the page of the last one, and only when all its files are correct."""
 
     def __init__(self, config, data, is_hidden=False):
@@ -118,23 +113,24 @@ class Preview(QObject):
         self.config, self.folder = config, data / sha256(str(config.file).encode()).hexdigest()[:12]
         self.window, self.engine, self.page, self.keeper, self.problem = create_window(is_hidden), None, None, None, None
         self.files, self.opened_keeper, self.state, self.holds = {}, b"", "", 0
-        self.limit = QTimer(self, singleShot=True, interval=RESTORE_LIMIT, timeout=self.uncover)
+        self.limit = QtCore.QTimer(self, singleShot=True, interval=RESTORE_LIMIT, timeout=self.uncover)
         self.store = Store(data / "saved.bin", self)
         self.values = {"previewStore": self.store}
-        self.import_folders = [Path(PyQt5.__file__).parent / "Qt5/qml", stand_ins_folder]
-        if config.has_video and sys.platform == "win32":
+        self.import_folders = [qml_folder, stand_ins_folder]
+        if config.has_video and config.qt == 5 and sys.platform == "win32":
             from .video import Video
             video = self.values["previewVideo"] = Video(data / "imports", self)
             self.import_folders += video.import_folders
 
-        self.pictures, self.cover_engine = Pictures(), QQmlEngine()
+        self.pictures, self.cover_engine = Pictures(), QtQml.QQmlEngine()
         self.cover_engine.addImageProvider("last", self.pictures)
-        cover = QQmlComponent(self.cover_engine, QUrl.fromLocalFile(str(Path(__file__).with_name("Cover.qml"))))
+        # PySide6 deletes an item together with the component that made it.
+        cover = QtQml.QQmlComponent(self.cover_engine, QtCore.QUrl.fromLocalFile(str(Path(__file__).with_name("Cover.qml"))), self.cover_engine)
         self.cover = cover.create()
         self.cover.setParentItem(self.window.contentItem())
 
         self.remote = Remote(self)
-        QCoreApplication.instance().installEventFilter(self.remote)
+        QtCore.QCoreApplication.instance().installEventFilter(self.remote)
         self.live = Live(config, self)
         self.live.started.connect(self.show_update)
         self.live.prepared.connect(self.take)
@@ -164,17 +160,17 @@ class Preview(QObject):
 
     def compile(self):
         """Read all the screens, also those that open later."""
-        engine = QQmlEngine()
+        engine = QtQml.QQmlEngine()
         for folder in self.import_folders:
             engine.addImportPath(str(folder))
-        QQmlFileSelector(engine, engine).setExtraSelectors(["preview"])
+        QtQml.QQmlFileSelector(engine, engine).setExtraSelectors(["preview"])
         for word, value in self.values.items():
             engine.rootContext().setContextProperty(word, value)
-        engine.quit.connect(QCoreApplication.quit)
+        engine.quit.connect(QtCore.QCoreApplication.quit)
         parts = {}
         for path in [*sorted(self.folder.rglob("*.qml")), self.config.keeper]:
             if path:
-                part = parts[str(path)] = QQmlComponent(engine, QUrl.fromLocalFile(str(path)), engine)
+                part = parts[str(path)] = QtQml.QQmlComponent(engine, QtCore.QUrl.fromLocalFile(str(path)), engine)
                 if part.isError():
                     raise Broken(self.find_place(part.errors()))
         # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
@@ -202,11 +198,11 @@ class Preview(QObject):
         engine, entry, page, part = self.compile()
         # A page that still waits for its state has none of its own yet.
         self.state = self.state or self.ask_keeper("read()") or ""
-        picture = self.window.grabWindow() if self.page and self.window.isExposed() else QImage()
+        picture = self.window.grabWindow() if self.page and self.window.isExposed() else QtGui.QImage()
         if not picture.isNull():
             self.pictures.last = picture
             self.holds += 1
-            QMetaObject.invokeMethod(self.cover, "hold", Q_ARG(QVariant, self.holds))
+            self.cover.setProperty("held", self.holds)
         self.close_page()
         # Qt keeps the pictures of the old version for some seconds, under the same addresses.
         self.window.releaseResources()
@@ -229,23 +225,23 @@ class Preview(QObject):
     def ask_keeper(self, words):
         if not self.keeper:
             return None
-        question = QQmlExpression(QQmlEngine.contextForObject(self.keeper), self.keeper, words)
-        answer, _is_undefined = question.evaluate()
-        if question.hasError():
-            print(question.error().toString(), file=sys.stderr)
+        try:
+            return evaluate(self.keeper, words)
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
             self.uncover()
-        return answer
+            return None
 
     def uncover(self):
         self.limit.stop()
         self.state = ""
-        QMetaObject.invokeMethod(self.cover, "release")
+        self.cover.setProperty("held", 0)
 
     def close_page(self):
         # Python can delete the engine before its page, and Qt then stops the program.
         for part in (self.keeper, self.page, self.engine):
             if part:
-                sip.delete(part)
+                delete(part)
         self.keeper = self.page = self.engine = None
 
     def take(self, prepared):
@@ -280,26 +276,27 @@ class Preview(QObject):
         self.live.close()
         self.limit.stop()
         self.store.write()
-        QCoreApplication.instance().removeEventFilter(self.remote)
+        QtCore.QCoreApplication.instance().removeEventFilter(self.remote)
         self.close_page()
         for part in (self.cover, self.cover_engine, self.window):
-            sip.delete(part)
+            delete(part)
 
 
 @cache
 def open_qt():
     """The one application object of this process. Qt stops the program when Python deletes it early."""
-    QCoreApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
-    return QGuiApplication(sys.argv[:1])
+    if qt.version == 5:
+        QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
+    return QtGui.QGuiApplication(sys.argv[:1])
 
 
 def create_app(config, organization="qml-preview"):
     app = open_qt()
     app.setOrganizationName(organization)
     app.setApplicationName(config.name)
-    app.setWindowIcon(QIcon(str(config.icon)))
+    app.setWindowIcon(QtGui.QIcon(str(config.icon)))
     return app
 
 
 def find_data_folder():
-    return Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+    return Path(QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.AppLocalDataLocation))

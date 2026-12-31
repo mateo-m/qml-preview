@@ -2,9 +2,11 @@ import os
 import sys
 
 import pytest
-from PyQt5.QtCore import Qt
 
 from qml_preview.check import open_hidden
+from qml_preview.qt import QtCore, QtGui
+
+Qt = QtCore.Qt
 
 UP, DOWN, MENU, OK = Qt.Key_Up, Qt.Key_Down, Qt.Key_F2, Qt.Key_Return
 
@@ -102,17 +104,15 @@ def test_a_changed_picture_replaces_the_old_one(app):
 
 
 def make_dot(file, color):
-    from PyQt5.QtGui import QColor, QImage
-    image = QImage(8, 8, QImage.Format_RGB32)
-    image.fill(QColor(color))
+    image = QtGui.QImage(8, 8, QtGui.QImage.Format_RGB32)
+    image.fill(QtGui.QColor(color))
     image.save(str(file))
 
 
 def read_corner(check):
-    from PyQt5.QtGui import QImage
     file = check.preview.folder / "corner.jpg.png"
     check.take_picture(file)
-    color = QImage(str(file)).pixelColor(3, 3).name()
+    color = QtGui.QImage(str(file)).pixelColor(3, 3).name()
     file.unlink()
     return color
 

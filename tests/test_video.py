@@ -13,6 +13,7 @@ import pytest
 
 av = pytest.importorskip("av", reason="Needs the `video` extra")
 
+from qml_preview import qt
 from qml_preview.stream import Relay
 from qml_preview.video import LIBRARY, is_right
 
@@ -59,15 +60,18 @@ def test_the_relay_refuses_another_path(stream):
         urlopen(relay.wrap(stream).replace(".ts", "x.ts"))
 
 
-@pytest.mark.skipif(sys.platform != "win32" or not is_right(LIBRARY), reason="Needs Windows and the video library of Qt")
+IS_READY = sys.platform == "win32" and (is_right(LIBRARY) if qt.version == 5 else (qt.qml_folder / "QtMultimedia").is_dir())
+VIDEO = {5: 'MediaPlayer { id: player; muted: true; autoPlay: true; source: "%s" } VideoOutput { source: player }',
+         6: 'MediaPlayer { id: player; autoPlay: true; source: "%s"; videoOutput: output } VideoOutput { id: output }'}
+
+
+@pytest.mark.skipif(not IS_READY, reason="Needs Windows and the QtMultimedia of the `video` or `qt6-all` extra")
 def test_an_app_plays_a_stream_and_reads_its_own_address(app, stream):
     app.configure(video=True)
-    app.change("app/main.qml", "import QtQuick 2.15", "import QtQuick 2.15\nimport QtMultimedia 5.15")
+    app.change("app/main.qml", "import QtQuick 2.15", "import QtQuick 2.15\nimport QtMultimedia" + (" 5.15" if qt.version == 5 else ""))
     app.change("app/main.qml", "    property int count: 0", f"""    property int count: 0
     property alias player: player
-
-    MediaPlayer {{ id: player; muted: true; autoPlay: true; source: "{stream}" }}
-    VideoOutput {{ anchors.fill: parent; source: player }}""")
+    {VIDEO[qt.version] % stream}""")
     # The offscreen platform of Qt has no video, thus this one opens a window outside the screen.
     environment = {name: value for name, value in os.environ.items() if name not in ("QT_QPA_PLATFORM", "QT_QUICK_BACKEND")}
     done = subprocess.run([sys.executable, str(Path(__file__).with_name("play.py")), str(app.folder)],

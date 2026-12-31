@@ -34,6 +34,7 @@ class Config:
     build: Build | None
     keeper: Path | None
     has_video: bool
+    qt: int
 
 
 class Fields:
@@ -57,6 +58,12 @@ class Fields:
             return default
         if not isinstance(value, kind) or value == "":
             self.fail(field, f"must be {words}, not {json.dumps(value)}")
+        return value
+
+    def read_choice(self, field, choices, default):
+        value = self.read(field, int, " or ".join(map(str, choices)), default)
+        if value not in choices:
+            self.fail(field, f"must be {' or '.join(map(str, choices))}, not {json.dumps(value)}")
         return value
 
     def find_path(self, field, text, is_folder=None):
@@ -134,6 +141,7 @@ def read_config(path):
         build=None if build is None else read_build(file, build),
         keeper=None if keeper is None else fields.find_path("keeper", keeper, is_folder=False),
         has_video=fields.read("video", bool, "true or false", False),
+        qt=fields.read_choice("qt", (5, 6), 5),
     )
     fields.end()
     if not config.folders and not config.build:

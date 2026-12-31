@@ -2,11 +2,11 @@
 from pathlib import Path
 from threading import Event, Thread
 
-from PyQt5.QtCore import QObject, pyqtSignal
 from watchfiles import DefaultFilter, watch
 
 from .build import Builder
 from .problem import Broken, describe
+from .qt import QtCore, Signal
 
 
 class Sources(DefaultFilter):
@@ -19,10 +19,10 @@ def list_files(folder, target="."):
             for path in sorted(folder.rglob("*")) if path.is_file()}
 
 
-class Live(QObject):
-    started = pyqtSignal()
+class Live(QtCore.QObject):
+    started = Signal()
     # The files of a new version, or the `Broken` that stopped it.
-    prepared = pyqtSignal(object)
+    prepared = Signal(object)
 
     def __init__(self, config, parent):
         super().__init__(parent)

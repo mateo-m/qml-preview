@@ -5,22 +5,26 @@ Item {
     id: cover
 
     property var problem
+    // The number of the last picture, or 0 when the app can show again.
+    property int held: 0
     readonly property bool isBroken: !!problem
     readonly property bool hasPicture: picture.source != ""
     readonly property bool isOnWindows: Qt.platform.os === "windows"
     readonly property string plainFace: isOnWindows ? "Segoe UI" : Qt.application.font.family
     readonly property string codeFace: isOnWindows ? "Consolas" : "monospace"
 
-    function hold(number) {
-        leave.stop();
-        picture.source = "image://last/" + number;
-        picture.opacity = 1;
-    }
-
-    function release() { if (picture.opacity === 1) leave.start(); }
-
     anchors.fill: parent
     z: 1000
+
+    onHeldChanged: {
+        if (held) {
+            leave.stop();
+            picture.source = "image://last/" + held;
+            picture.opacity = 1;
+        } else if (picture.opacity === 1) {
+            leave.start();
+        }
+    }
 
     Image {
         id: picture

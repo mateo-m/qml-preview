@@ -7,15 +7,21 @@ readme = "README.md"
 requires-python = "==3.12.*"
 license = "LicenseRef-UNLICENSED"
 dependencies = [
-	"PyQt5==5.15.11",
-	# Newer builds of Qt 5.15 exist for Linux and macOS only.
-	"PyQt5-Qt5==5.15.2; sys_platform == 'win32'",
-	"PyQt5-sip==12.17.0",
 	"watchfiles>=1.3,<2",
 ]
 
 [project.optional-dependencies]
-video = ["av==19.1.0"]
+qt5 = [
+	"PyQt5==5.15.11",
+	# Newer builds of Qt 5.15 exist for Linux and macOS only.
+	"PyQt5-Qt5==5.15.2; sys_platform == 'win32'",
+	"PyQt5-sip==12.17.0",
+]
+qt6 = ["PySide6-Essentials==6.12.1"]
+# QtMultimedia, Qt Charts, Qt Quick 3D and the other modules that the essentials leave out.
+qt6-all = ["PySide6==6.12.1"]
+# Qt 5 only. Qt 6 plays video without it.
+video = ["qml-preview[qt5]", "av==19.1.0"]
 
 [project.scripts]
 qml-preview = "qml_preview.__main__:main"

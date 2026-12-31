@@ -4,6 +4,7 @@ from argparse import ArgumentParser
 from importlib.metadata import version
 
 from .config import ConfigError, read_config
+from .qt import choose
 
 # Python draws the frames of Qt on the same thread, thus the picture of a page is there when a new version asks for it.
 os.environ.setdefault("QSG_RENDER_LOOP", "basic")
@@ -18,7 +19,7 @@ def open_preview(config):
     app = create_app(config)
     preview = Preview(config, find_data_folder())
     preview.start()
-    code = app.exec_()
+    code = app.exec()
     preview.close()
     return code
 
@@ -54,6 +55,7 @@ def main():
     asked = parser.parse_args(words[1:] if is_install else words)
     try:
         config = read_config(asked.app)
+        choose(config.qt)
         return install_shortcuts(config, asked.to) if is_install else open_preview(config)
     except ConfigError as error:
         show_error(error)

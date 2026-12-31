@@ -1,6 +1,6 @@
 # qml-preview
 
-Live preview of QML apps on a computer. It runs your QML files on Qt 5.15 in a window, and loads them again on each save.
+Live preview of QML apps on a computer. It runs your QML files on Qt 5.15 or Qt 6 in a window, and loads them again on each save.
 
 - **It keeps your place.** With one small file that you write, your app opens again on the same page.
 - **It keeps the last good version.** A save with an error does not close your app. A card shows the message, the file, the line and the code.
@@ -23,8 +23,10 @@ The automatic tests also pass on Ubuntu, without a screen. Nobody has tested the
 2. Install it:
 
 	```sh
-	uv tool install ./qml_preview-0.1.0-py3-none-any.whl
+	uv tool install "qml-preview[qt5] @ ./qml_preview-0.1.0-py3-none-any.whl"
 	```
+
+	For apps on Qt 6, write `qt6` in place of `qt5`. [Qt versions](docs/qt-versions.md) tells more.
 
 3. Make a folder `clock` with a folder `app` inside. Put a PNG image in it as `clock/app/icon.png`.
 
@@ -121,7 +123,9 @@ On Windows, only your Windows account can decrypt the file. On other systems it 
 
 ## Video
 
-Set `"video": true` in `preview.json`, and install the `video` extra:
+On Qt 6, `QtMultimedia` works after you install the [`qt6-all`](docs/qt-versions.md) extra. The rest of this section is about Qt 5.15.
+
+Set `"video": true` in `preview.json`, and install the `video` extra, which also contains `qt5`:
 
 ```sh
 uv tool install "qml-preview[video] @ ./qml_preview-0.1.0-py3-none-any.whl"
@@ -152,8 +156,10 @@ with open_hidden("clock") as check:
 Run it with the wheel:
 
 ```sh
-uv run --no-project --with ./qml_preview-0.1.0-py3-none-any.whl test_clock.py
+uv run --no-project --with "qml-preview[qt5] @ ./qml_preview-0.1.0-py3-none-any.whl" test_clock.py
 ```
+
+On Qt 6, import `Qt` from `PySide6.QtCore`. One process can open apps of one version of Qt only.
 
 `open_hidden(app, data=None)` uses no saved values, unless `data` is a folder that has some. It gives an object with these members:
 
@@ -172,6 +178,7 @@ uv run --no-project --with ./qml_preview-0.1.0-py3-none-any.whl test_clock.py
 ## Reference
 
 - [preview.json](docs/config.md)
+- [Qt versions](docs/qt-versions.md)
 - [The build command](docs/build-command.md)
 - [Keep your place over a reload](docs/keep-your-place.md)
 - [The `fbx` stand-ins](docs/stand-ins.md), also for `qml` and `qmltestrunner` without the preview
@@ -186,8 +193,9 @@ uv run --no-project --with ./qml_preview-0.1.0-py3-none-any.whl test_clock.py
 ## Develop
 
 ```sh
-uv sync --extra video
+uv sync --all-extras
 uv run pytest
+uv run pytest --qt 6
 bun install
 bun run test
 ```
@@ -196,4 +204,4 @@ bun run test
 
 ## License
 
-All rights reserved. The preview uses [PyQt5](https://www.riverbankcomputing.com/software/pyqt/), which has the GPL v3 license.
+All rights reserved. For Qt 5.15, the preview uses [PyQt5](https://www.riverbankcomputing.com/software/pyqt/), which has the GPL v3 license. For Qt 6, it uses [PySide6](https://doc.qt.io/qtforpython-6/), which has the LGPL v3 license.

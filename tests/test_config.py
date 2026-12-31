@@ -1,7 +1,9 @@
 import json
+import sys
 
 import pytest
 
+from qml_preview import qt
 from qml_preview.config import ConfigError, read_config
 
 
@@ -12,6 +14,8 @@ def test_reads_every_field(app):
     config = read_config(app.folder)
     assert config == read_config(app.folder / "preview.json")
     assert (config.name, config.entry.as_posix(), config.has_video) == ("Counter", "main.qml", True)
+    app.configure(qt=None)
+    assert read_config(app.folder).qt == 5
     assert config.icon == (app.folder / "app/icon.png").resolve()
     assert [(folder.source.name, folder.target.as_posix()) for folder in config.folders] == [("app", "."), ("src", "texts/all")]
     assert config.build.command == ("bun", "build.ts")
@@ -38,6 +42,8 @@ def test_reads_every_field(app):
     ({"build": {"command": ["bun"], "watch": ["no"]}}, "build.watch[0] points to no, which does not exist"),
     ({"build": {"command": ["bun"], "watch": [1]}}, "build.watch[0] must be a path, not 1"),
     ({"keeper": "app/Title.qml"}, "keeper must be outside"),
+    ({"qt": 4}, "qt must be 5 or 6, not 4"),
+    ({"qt": "6"}, 'qt must be 5 or 6, not "6"'),
     ({"video": "yes"}, 'video must be true or false, not "yes"'),
     ({"watch": ["src"]}, "watch is not a known field"),
 ])
@@ -58,3 +64,16 @@ def test_a_file_that_is_not_there_or_not_json(app):
         read_config(app.folder)
     with pytest.raises(ConfigError, match="does not exist"):
         read_config(app.folder / "app")
+
+
+@pytest.mark.parametrize(("version", "binding"), [(5, "PyQt5"), (6, "PySide6")])
+def test_a_missing_qt_names_the_extra(monkeypatch, version, binding):
+    monkeypatch.setattr(qt, "version", None)
+    monkeypatch.setitem(sys.modules, binding, None)
+    with pytest.raises(ConfigError, match=rf"install qml-preview\[qt{version}\]"):
+        qt.choose(version)
+
+
+def test_one_process_has_one_qt():
+    with pytest.raises(ConfigError, match="Open it in another process"):
+        qt.choose(11 - qt.version)

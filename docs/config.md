@@ -7,6 +7,7 @@ One file describes one app. All the paths start at the folder of the file, excep
 	"name": "Clock",
 	"icon": "app/icon.png",
 	"entry": "main.qml",
+	"qt": 5,
 	"folders": ["app", { "from": "../packages/buttons/qml", "to": "buttons" }],
 	"build": {
 		"command": ["bun", "preview/build.ts"],
@@ -23,10 +24,11 @@ One file describes one app. All the paths start at the folder of the file, excep
 | `name` | text, required | The title of the window, and the name of the shortcut and of the data folder. It must be a correct file name. |
 | `icon` | path, required | The picture of the window and of the shortcut. |
 | `entry` | path inside the app, required | The QML file to open. Its capitals must be exact. |
+| `qt` | `5` or `6` | The version of Qt. The default is `5`, which is Qt 5.15. See [Qt versions](qt-versions.md). |
 | `folders` | list | The folders that make the app. Required without `build`. |
 | `build` | object | The command that makes the other files. See [the build command](build-command.md). |
 | `keeper` | path | The QML file that keeps your place. See [keep your place](keep-your-place.md). |
-| `video` | `true` or `false` | Makes `QtMultimedia` work on Windows. The default is `false`. |
+| `video` | `true` or `false` | Makes `QtMultimedia` of Qt 5.15 work on Windows. The default is `false`. It changes nothing on Qt 6. |
 
 The preview refuses a field that it does not know. Each error names the field, for example `folders[1].from points to no, which does not exist`.
 

@@ -1,7 +1,5 @@
-from PyQt5.QtCore import QCoreApplication, Qt
-from PyQt5.QtTest import QSignalSpy
-
 from qml_preview.check import open_hidden
+from qml_preview.qt import QtCore
 
 # Counts its builds, and puts the words of `src/words.txt` in a QML file of the app.
 BUILD = """
@@ -50,7 +48,7 @@ def test_a_build_command_stays_open_between_two_builds(app):
     prepare(app)
     with open_hidden(app.folder) as check:
         assert check.sees("hello, build 1")
-        check.press(Qt.Key_Up)
+        check.press(QtCore.Qt.Key_Up)
         app.write("src/words.txt", "bye")
         check.wait_for_text("bye, build 2")
         assert check.sees("Count 1")
@@ -82,9 +80,10 @@ def test_a_problem_of_the_build_shows_its_place_until_the_build_is_good(app):
         assert problem["code"] == [{"line": 1, "text": "bad words", "isWrong": True}]
         assert check.sees("hello, build 1")
 
-        updates = QSignalSpy(check.preview.live.prepared)
+        updates = []
+        check.preview.live.prepared.connect(updates.append)
         app.change("app/main.qml", '"Count "', '"Total "')
-        check.wait_until(lambda: len(updates), "No update")
+        check.wait_until(lambda: updates, "No update")
         assert "These words are bad" in check.problem["message"]
 
         app.write("src/words.txt", "good")
@@ -114,7 +113,7 @@ def test_a_preview_that_closes_during_a_build_shows_no_problem(app, capfd):
     with open_hidden(app.folder) as check:
         app.write("src/words.txt", "slow")
         check.wait_until((app.folder / "out/slow").exists, "No build")
-    QCoreApplication.processEvents()
+    QtCore.QCoreApplication.processEvents()
     assert "update failed" not in capfd.readouterr().err
 
 

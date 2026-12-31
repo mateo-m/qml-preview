@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from PyQt5.QtCore import QObject, QTimer, pyqtSlot
+from .qt import QtCore, Slot
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -34,11 +34,11 @@ else:
         return data
 
 
-class Store(QObject):
+class Store(QtCore.QObject):
     def __init__(self, file, parent=None):
         super().__init__(parent)
         self.file, self.values = file, {}
-        self.timer = QTimer(self, singleShot=True, interval=0, timeout=self.write)
+        self.timer = QtCore.QTimer(self, singleShot=True, interval=0, timeout=self.write)
         if file.exists():
             try:
                 self.values = json.loads(unlock(file.read_bytes()))
@@ -46,11 +46,11 @@ class Store(QObject):
                 # Windows cannot read a file from another computer or another user. The app then starts with no saved values.
                 pass
 
-    @pyqtSlot(result=str)
+    @Slot(result=str)
     def read(self):
         return json.dumps(self.values)
 
-    @pyqtSlot(str, "QVariant")
+    @Slot(str, "QVariant")
     def keep(self, name, value):
         self.values[name] = value
         self.timer.start()

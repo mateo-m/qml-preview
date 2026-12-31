@@ -19,6 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        qt:
+          - { version: 5, extra: video }
+          - { version: 6, extra: qt6-all }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -29,9 +32,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -qq --no-install-recommends libdbus-1-3 libegl1 libfontconfig1 libgl1 libglib2.0-0t64 libxkbcommon0
-      - run: uv sync --locked --extra video
+      - run: uv sync --locked --extra ${{ matrix.qt.extra }}
       - run: uv run --no-sync ruff check
-      - run: uv run --no-sync pytest -v
+      - run: uv run --no-sync pytest -v --qt ${{ matrix.qt.version }}
 
   # The tools of a Linux distribution, as the apps use them.
   stand-ins:

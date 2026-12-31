@@ -6,13 +6,11 @@ from pathlib import Path
 from shutil import copyfile, which
 from tempfile import TemporaryDirectory
 
-import PyQt5
-from PyQt5.QtCore import QObject, QUrl, pyqtSlot
-
 from .build import NO_CONSOLE
 from .config import ConfigError
+from .qt import QtCore, Slot, qml_folder
 
-QT = Path(PyQt5.__file__).parent / "Qt5"
+QT = qml_folder.parent
 LIBRARY = QT / "bin/Qt5MultimediaQuick.dll"
 LIBRARY_HASH = "11cee6a10d7820cb58ab4200e0c921a77b77d1dc1780437ba6469c824ee2b823"
 WRAPPERS = Path(__file__).parent / "windows_video"
@@ -49,7 +47,7 @@ def add_module(folder):
         copyfile(plugin, copy)
 
 
-class Video(QObject):
+class Video(QtCore.QObject):
     """Open the videos of an app. `import_folders` hold the QML modules for it."""
 
     def __init__(self, folder, parent):
@@ -62,16 +60,16 @@ class Video(QObject):
         add_module(folder)
         self.relay, self.import_folders = Relay(), (folder, WRAPPERS)
 
-    @pyqtSlot(QObject, QUrl)
+    @Slot(QtCore.QObject, QtCore.QUrl)
     def open(self, player, url):
         if url.scheme() in ("http", "https") and url.path().lower().endswith(".m3u8"):
-            url = QUrl(self.relay.wrap(url.toString(QUrl.FullyEncoded)))
+            url = QtCore.QUrl(self.relay.wrap(url.toString(QtCore.QUrl.FullyEncoded)))
         # The `source` of the QML file hides the one of the real type.
         real = player.metaObject()
         while real.className() != "QDeclarativeAudio":
             real = real.superClass()
         real.property(real.indexOfProperty("source")).write(player, url)
 
-    @pyqtSlot(QUrl)
+    @Slot(QtCore.QUrl)
     def tellPlaying(self, url):
-        self.relay.tell_playing(url.toString(QUrl.FullyEncoded))
+        self.relay.tell_playing(url.toString(QtCore.QUrl.FullyEncoded))

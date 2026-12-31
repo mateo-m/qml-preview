@@ -5,11 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PyQt5.QtCore import QStandardPaths, Qt
-from PyQt5.QtGui import QImage
-
 from .build import NO_CONSOLE
 from .config import ConfigError
+from .qt import QtCore, QtGui
 from .window import create_app, find_data_folder
 
 # The values come in one environment variable, because PowerShell reads quotes in its arguments in a different way.
@@ -30,7 +28,7 @@ def install(config, folder=None):
     """Write the shortcuts in `folder`, or on the desktop and in the Start menu."""
     if sys.platform != "win32":
         raise ConfigError("`install` makes Windows shortcuts, and works on Windows only")
-    if config.has_video:
+    if config.has_video and config.qt == 5:
         # The download takes a while, and a shortcut has no console that tells about it.
         from .video import add_library
         add_library()
@@ -38,12 +36,12 @@ def install(config, folder=None):
     data = find_data_folder()
     data.mkdir(parents=True, exist_ok=True)
     icon = data / "app.ico"
-    picture = QImage(str(config.icon))
-    if picture.isNull() or not picture.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(str(icon)):
+    picture = QtGui.QImage(str(config.icon))
+    if picture.isNull() or not picture.scaled(256, 256, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation).save(str(icon)):
         raise ConfigError(f"{config.file}: icon must be a picture that Qt can read")
     folders = [Path(folder).resolve()] if folder else [
-        Path(QStandardPaths.writableLocation(place))
-        for place in (QStandardPaths.DesktopLocation, QStandardPaths.ApplicationsLocation)]
+        Path(QtCore.QStandardPaths.writableLocation(place))
+        for place in (QtCore.QStandardPaths.DesktopLocation, QtCore.QStandardPaths.ApplicationsLocation)]
     links = [place / f"{config.name}.lnk" for place in folders]
     for link in links:
         wanted = {

@@ -12,11 +12,8 @@ if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PyQt5.QtQml import QQmlEngine, QQmlExpression
-from PyQt5.QtTest import QTest
-
+from . import qt
 from .config import read_config
-from .window import Preview, create_app
 
 
 def list_visible(item):
@@ -48,15 +45,11 @@ class Check:
 
     def evaluate(self, words):
         """The value of a QML expression in the scope of the page."""
-        question = QQmlExpression(QQmlEngine.contextForObject(self.page), self.page, words)
-        answer, _is_undefined = question.evaluate()
-        if question.hasError():
-            raise RuntimeError(question.error().toString())
-        return answer
+        return qt.evaluate(self.page, words)
 
     def press(self, *keys):
         for key in keys:
-            QTest.keyClick(self.window, key)
+            qt.QtTest.QTest.keyClick(self.window, key)
 
     def wait_until(self, condition, label, seconds=35):
         # The pages of an app have no shared signal that tells that they are ready.
@@ -64,7 +57,10 @@ class Check:
         while not condition():
             if monotonic() > end:
                 raise TimeoutError(f"{label}. On the screen: {self.read_texts()}. Problem: {self.problem}")
-            QTest.qWait(25)
+            # `QTest.qWait` of PySide6 lets no other Python thread run, and the live thread prepares the version.
+            loop = qt.QtCore.QEventLoop()
+            qt.QtCore.QTimer.singleShot(25, loop.quit)
+            loop.exec()
 
     def wait_for_text(self, text, seconds=35):
         self.wait_until(lambda: self.sees(text), f"No text {text!r}", seconds)
@@ -87,6 +83,8 @@ def open_hidden(app, data=None):
     """
     with TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         config = read_config(app)
+        qt.choose(config.qt)
+        from .window import Preview, create_app
         create_app(config, "qml-preview-checks")
         preview = Preview(config, Path(data or temporary), is_hidden=True)
         preview.start()

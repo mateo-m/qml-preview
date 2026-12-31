@@ -3,9 +3,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from qml_preview import stand_ins_folder
 
 FOLDER = Path(__file__).parent
+
+pytest.importorskip("PyQt5", reason="Needs the test tools of Qt 5")
 
 
 def run_tool(*words):
