@@ -7,6 +7,8 @@ Live preview of QML apps on a computer. It runs your QML files on Qt 5.15 in a w
 - **It builds for you.** If your app needs a bundler, the preview runs your build command and keeps it open between two builds.
 - **It stays out of your release.** The preview reads your files and adds nothing to them.
 
+For apps on phones and other devices, look at [Felgo QML Hot Reload](https://felgo.com/qml-hot-reload) first. It changes any number of devices at once, on all the platforms of Qt, and this package shows one app on one computer.
+
 ## Requirements
 
 - Windows 10 or 11.
@@ -173,6 +175,7 @@ uv run --no-project --with ./qml_preview-0.1.0-py3-none-any.whl test_clock.py
 - [The build command](docs/build-command.md)
 - [Keep your place over a reload](docs/keep-your-place.md)
 - [The `fbx` stand-ins](docs/stand-ins.md), also for `qml` and `qmltestrunner` without the preview
+- [Compared with the tools of Qt and Felgo](docs/compared.md)
 
 ## Limits
 
