@@ -57,7 +57,7 @@ class Video(QObject):
         try:
             from .stream import Relay
         except ImportError:
-            raise ConfigError("`video` needs the `video` extra: install freebox-preview[video]") from None
+            raise ConfigError("`video` needs the `video` extra: install qml-preview[video]") from None
         add_library()
         add_module(folder)
         self.relay, self.import_folders = Relay(), (folder, WRAPPERS)

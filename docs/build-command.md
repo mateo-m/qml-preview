@@ -4,14 +4,14 @@ The preview starts the `command` of [preview.json](config.md#build) once, and ke
 
 ## Write one with Bun
 
-1. Download `freebox-preview-0.1.0.tgz` from the release, and put it in a `vendor` folder of your project.
+1. Download `qml-preview-0.1.0.tgz` from the release, and put it in a `vendor` folder of your project.
 
 2. Add it to `package.json`:
 
 	```json
 	{
 		"devDependencies": {
-			"freebox-preview": "file:vendor/freebox-preview-0.1.0.tgz"
+			"qml-preview": "file:vendor/qml-preview-0.1.0.tgz"
 		}
 	}
 	```
@@ -22,7 +22,7 @@ The preview starts the `command` of [preview.json](config.md#build) once, and ke
 
 	```ts
 	import { context } from "esbuild";
-	import { serveBuilds } from "freebox-preview";
+	import { serveBuilds } from "qml-preview";
 
 	const bundler = await context({
 		entryPoints: ["src/core.ts"],

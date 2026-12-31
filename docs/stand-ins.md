@@ -4,17 +4,17 @@ A Freebox Player has the QML modules `fbx.application` and `fbx.system`. A compu
 
 ## Use them without the preview
 
-With Bun, install `freebox-preview-0.1.0.tgz` as in [the build command](build-command.md#write-one-with-bun). `standInsFolder` is the absolute path of the folder:
+With Bun, install `qml-preview-0.1.0.tgz` as in [the build command](build-command.md#write-one-with-bun). `standInsFolder` is the absolute path of the folder:
 
 ```ts
-import { standInsFolder } from "freebox-preview";
+import { standInsFolder } from "qml-preview";
 
 const tests = Bun.spawn(["qmltestrunner", "-import", standInsFolder, "-input", "tests"], { stdio: ["ignore", "inherit", "inherit"] });
 
 process.exit(await tests.exited);
 ```
 
-With Python, the same folder is `freebox_preview.stand_ins_folder`.
+With Python, the same folder is `qml_preview.stand_ins_folder`.
 
 To open an app with saved values:
 

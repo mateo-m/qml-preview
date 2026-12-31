@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from freebox_preview.config import ConfigError, read_config
+from qml_preview.config import ConfigError, read_config
 
 
 def test_reads_every_field(app):

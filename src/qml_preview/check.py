@@ -87,7 +87,7 @@ def open_hidden(app, data=None):
     """
     with TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         config = read_config(app)
-        create_app(config, "freebox-preview-checks")
+        create_app(config, "qml-preview-checks")
         preview = Preview(config, Path(data or temporary), is_hidden=True)
         preview.start()
         try:

@@ -14,7 +14,7 @@ def open_preview(config):
     from .window import Preview, create_app, find_data_folder
     if sys.platform == "win32":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("freebox-preview." + config.name.replace(" ", "-"))
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("qml-preview." + config.name.replace(" ", "-"))
     app = create_app(config)
     preview = Preview(config, find_data_folder())
     preview.start()
@@ -34,7 +34,7 @@ def show_error(error):
     # A shortcut opens the preview without a console.
     if sys.stderr is None:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, str(error), "Freebox preview", 16)
+        ctypes.windll.user32.MessageBoxW(None, str(error), "QML preview", 16)
     else:
         print(error, file=sys.stderr)
 
@@ -43,14 +43,14 @@ def main():
     words = sys.argv[1:]
     is_install = words[:1] == ["install"]
     parser = ArgumentParser(
-        prog="freebox-preview install" if is_install else "freebox-preview",
+        prog="qml-preview install" if is_install else "qml-preview",
         description="Make shortcuts for the preview of an app." if is_install else
-        "Open the live preview of a FreeboxOS app. `freebox-preview install <app>` makes shortcuts for it.")
+        "Open the live preview of a QML app. `qml-preview install <app>` makes shortcuts for it.")
     parser.add_argument("app", help="a preview.json, or the folder that contains it")
     if is_install:
         parser.add_argument("--to", metavar="FOLDER", help="write the shortcut there, not on the desktop and in the Start menu")
     else:
-        parser.add_argument("--version", action="version", version=version("freebox-preview"))
+        parser.add_argument("--version", action="version", version=version("qml-preview"))
     asked = parser.parse_args(words[1:] if is_install else words)
     try:
         config = read_config(asked.app)

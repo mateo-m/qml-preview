@@ -25,5 +25,5 @@ jobs:
         with:
           name: packages
       - name: Check that the tag is the package version
-        run: test -f "freebox-preview-${GITHUB_REF_NAME#v}.tgz"
+        run: test -f "qml-preview-${GITHUB_REF_NAME#v}.tgz"
       - run: gh release create "$GITHUB_REF_NAME" build/*.whl ./*.tgz --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

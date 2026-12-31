@@ -13,8 +13,8 @@ import pytest
 
 av = pytest.importorskip("av", reason="Needs the `video` extra")
 
-from freebox_preview.stream import Relay
-from freebox_preview.video import LIBRARY, is_right
+from qml_preview.stream import Relay
+from qml_preview.video import LIBRARY, is_right
 
 
 class Handler(SimpleHTTPRequestHandler):

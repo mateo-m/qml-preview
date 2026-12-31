@@ -3,7 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from freebox_preview import stand_ins_folder
+from qml_preview import stand_ins_folder
 
 FOLDER = Path(__file__).parent
 

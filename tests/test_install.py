@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from freebox_preview.config import ConfigError, read_config
-from freebox_preview.install import install
+from qml_preview.config import ConfigError, read_config
+from qml_preview.install import install
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Only Windows has these shortcuts")
 
@@ -19,7 +19,7 @@ def read_shortcut(link):
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
     # The icon goes in the data folder of the user, and Windows gives that one whatever the environment says.
-    monkeypatch.setattr("freebox_preview.install.find_data_folder", lambda: tmp_path / "data")
+    monkeypatch.setattr("qml_preview.install.find_data_folder", lambda: tmp_path / "data")
     folder = tmp_path / "desk top"
     folder.mkdir()
     return folder
@@ -30,7 +30,7 @@ def test_install_makes_a_shortcut_and_can_run_again(app, desktop):
         assert install(read_config(app.folder), desktop) == [desktop / "Counter.lnk"]
     shortcut = read_shortcut(desktop / "Counter.lnk")
     assert Path(shortcut["TargetPath"]).name == "pythonw.exe"
-    assert shortcut["Arguments"] == f'-I -X utf8 -m freebox_preview "{(app.folder / "preview.json").resolve()}"'
+    assert shortcut["Arguments"] == f'-I -X utf8 -m qml_preview "{(app.folder / "preview.json").resolve()}"'
     icon = Path(shortcut["IconLocation"].removesuffix(",0"))
     assert icon.read_bytes()[:4] == b"\0\0\1\0"
 

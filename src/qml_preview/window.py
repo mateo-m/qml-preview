@@ -293,7 +293,7 @@ def open_qt():
     return QGuiApplication(sys.argv[:1])
 
 
-def create_app(config, organization="freebox-preview"):
+def create_app(config, organization="qml-preview"):
     app = open_qt()
     app.setOrganizationName(organization)
     app.setApplicationName(config.name)

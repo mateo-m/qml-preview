@@ -1,7 +1,7 @@
 [project]
-name = "freebox-preview"
+name = "qml-preview"
 version = "0.1.0"
-description = "Live preview of FreeboxOS QML apps on a computer"
+description = "Live preview of QML apps on a computer"
 readme = "README.md"
 # PyQt5-sip has no ready package for the newest versions, and uv would pick those.
 requires-python = "==3.12.*"
@@ -18,14 +18,14 @@ dependencies = [
 video = ["av==19.1.0"]
 
 [project.scripts]
-freebox-preview = "freebox_preview.__main__:main"
+qml-preview = "qml_preview.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/freebox_preview"]
+packages = ["src/qml_preview"]
 
 [dependency-groups]
 dev = [

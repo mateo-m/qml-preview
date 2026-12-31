@@ -1,7 +1,7 @@
 from PyQt5.QtCore import QCoreApplication, Qt
 from PyQt5.QtTest import QSignalSpy
 
-from freebox_preview.check import open_hidden
+from qml_preview.check import open_hidden
 
 # Counts its builds, and puts the words of `src/words.txt` in a QML file of the app.
 BUILD = """

@@ -4,7 +4,7 @@ import sys
 import pytest
 from PyQt5.QtCore import Qt
 
-from freebox_preview.check import open_hidden
+from qml_preview.check import open_hidden
 
 UP, DOWN, MENU, OK = Qt.Key_Up, Qt.Key_Down, Qt.Key_F2, Qt.Key_Return
 
