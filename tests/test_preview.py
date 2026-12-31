@@ -140,10 +140,9 @@ def test_a_changed_picture_replaces_the_old_one(app):
     app.change("app/main.qml", "    FocusScope {", '    Image { id: dot; source: "dot.png" }\n    FocusScope {')
     with open_hidden(app.folder) as check:
         assert read_corner(check) == "#ff0000"
-        page = check.page
         make_dot(picture, "#0000ff")
-        check.wait_until(lambda: check.page is not page, "No reload")
-        assert read_corner(check) == "#0000ff"
+        check.wait_until(lambda: check.updates[-1] == "hot update", "No update")
+        check.wait_until(lambda: read_corner(check) == "#0000ff", "The old picture stays", 5)
 
 
 def make_dot(file, color):
@@ -224,3 +223,16 @@ def test_a_missing_entry_is_named(app):
     app.configure(entry="Main.qml")
     with open_hidden(app.folder) as check:
         assert "Main.qml" in wait_for_card(check)["message"]
+        with pytest.raises(RuntimeError, match="No version of the app is open"):
+            check.evaluate("count")
+
+
+def test_a_singleton_that_comes_before_its_user(app):
+    app.write("app/a/qmldir", "singleton Theme 1.0 Theme.qml\n")
+    app.write("app/a/Theme.qml", 'pragma Singleton\nimport QtQuick 2.15\n\nQtObject { property string word: "Total " }\n')
+    app.change("app/main.qml", "import QtQuick 2.15", 'import QtQuick 2.15\nimport "a"')
+    app.change("app/main.qml", '"Count "', "Theme.word")
+    with open_hidden(app.folder) as check:
+        assert check.sees("Total 0")
+        app.write("app/a/Theme.qml", 'pragma Singleton\nimport QtQuick 2.15\n\nQtObject { propert string word: "Total " }\n')
+        assert "app/a/Theme.qml:4" in wait_for_card(check)["place"]

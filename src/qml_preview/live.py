@@ -60,7 +60,8 @@ class Live(QtCore.QObject):
         is_first = True
         # The first empty answer tells that the watcher runs, thus no save gets lost during the first update.
         # `watchfiles` looks at `stop` only when it wakes, thus a longer wait would also hold `close`.
-        for changes in watch(*tops, watch_filter=self.is_source, stop_event=self.stop, rust_timeout=100, yield_on_timeout=True):
+        # It answers after `step` milliseconds without another change, because an editor can write a file in parts.
+        for changes in watch(*tops, watch_filter=self.is_source, stop_event=self.stop, step=20, rust_timeout=100, yield_on_timeout=True):
             if is_first or changes:
                 is_first = False
                 self.update([Path(path) for _, path in changes])

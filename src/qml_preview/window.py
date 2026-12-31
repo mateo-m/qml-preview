@@ -5,12 +5,13 @@ from functools import cache
 from pathlib import Path
 
 from . import qt, stand_ins_folder
-from .preview import Preview
+from .hot import SCRIPTS
+from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken
 from .qt import QtCore, QtGui, QtQml, QtQuick, delete, evaluate, qml_folder
 from .store import Store
 
-KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F11 Full screen"
+KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F5 Open again    F11 Full screen"
 # A state keeper that has an error says nothing, and must not hide the app for ever.
 RESTORE_LIMIT = 10_000
 
@@ -35,6 +36,11 @@ class Remote(QtCore.QObject):
                     target.showNormal()
                 else:
                     target.showFullScreen()
+            return True
+        if event.key() == QtCore.Qt.Key_F5:
+            if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                # Not inside the event of a window that goes away.
+                QtCore.QTimer.singleShot(0, lambda: self.preview.open_again("F5"))
             return True
         if event.key() != QtCore.Qt.Key_F2:
             return False
@@ -90,6 +96,14 @@ def read_texts(window):
     return [text for item in list_visible(window.contentItem()) if isinstance(text := item.property("text"), str) and text]
 
 
+def load_part(part, file):
+    if SINGLETON.search(file.read_bytes()):
+        # Its folder brings it.
+        part.setData(b'import QtQml 2.15; import "."; QtObject {}', QtCore.QUrl.fromLocalFile(str(file.with_name("singletons.qml"))))
+    else:
+        part.loadUrl(QtCore.QUrl.fromLocalFile(str(file)))
+
+
 class Cover:
     """What lies over the app: its last picture, and the error card."""
 
@@ -111,6 +125,7 @@ class WindowPreview(Preview):
         super().__init__(config, data)
         self.is_hidden, self.holds, self.own_size = is_hidden, 0, None
         self.engine = self.page = self.keeper = None
+        self.checker = QtQml.QQmlEngine(self)
         # The window on the screen: ours, or the root object of the app.
         self.window = self.frame = create_window(is_hidden)
         self.limit = QtCore.QTimer(self, singleShot=True, interval=RESTORE_LIMIT, timeout=self.uncover)
@@ -121,6 +136,7 @@ class WindowPreview(Preview):
             from .video import Video
             video = self.values["previewVideo"] = Video(data / "imports", self)
             self.import_folders += video.import_folders
+        self.set_up(self.checker)
         self.cover_parts = Cover(self.window)
         self.cover = self.cover_parts.item
         self.remote = Remote(self)
@@ -159,6 +175,9 @@ class WindowPreview(Preview):
         return bool(self.page)
 
     def evaluate(self, words):
+        # Qt 6 crashes on an expression without an object.
+        if not self.page:
+            raise RuntimeError(NOTHING_OPEN)
         return evaluate(self.page, words)
 
     def read_texts(self):
@@ -179,25 +198,57 @@ class WindowPreview(Preview):
         picture.ready.connect(lambda: done.append(picture.image().save(file)))
         return lambda: any(done)
 
-    def compile(self):
-        """Read all the screens, also those that open later."""
-        engine = QtQml.QQmlEngine()
+    def set_up(self, engine):
         for folder in self.import_folders:
             engine.addImportPath(str(folder))
         QtQml.QQmlFileSelector(engine, engine).setExtraSelectors(["preview"])
         for word, value in self.values.items():
             engine.rootContext().setContextProperty(word, value)
-        engine.quit.connect(QtCore.QCoreApplication.quit)
-        parts = {}
-        for path in [*sorted(self.folder.rglob("*.qml")), self.config.keeper]:
-            if path:
-                part = parts[str(path)] = QtQml.QQmlComponent(engine, QtCore.QUrl.fromLocalFile(str(path)), engine)
-                if part.isError():
-                    raise Broken(self.find_place(part.errors()))
+
+    def check(self, names):
+        self.checker.clearComponentCache()
+        for name in names:
+            part, address = QtQml.QQmlComponent(self.checker), QtCore.QUrl.fromLocalFile(str(self.folder / name))
+            if name.endswith(".qml"):
+                load_part(part, self.folder / name)
+            elif name.endswith(SCRIPTS):
+                part.setData(f'import QtQml 2.15; import "{address.fileName(QtCore.QUrl.FullyEncoded)}" as Script; QtObject {{}}'.encode(), address)
+            if part.isError():
+                raise Broken(self.find_place(part.errors()))
+
+    def compile(self):
+        """Read all the screens, also those that open later."""
+        self.hot.prepare()
+        folder = self.hot.running
+        while True:
+            engine = QtQml.QQmlEngine()
+            self.set_up(engine)
+            engine.quit.connect(QtCore.QCoreApplication.quit)
+            parts = {}
+            for path in [*sorted(folder.rglob("*.qml")), self.config.keeper]:
+                if path:
+                    part = parts[str(path)] = QtQml.QQmlComponent(engine, engine)
+                    load_part(part, path)
+            errors = [part.errors() for part in parts.values() if part.isError()]
+            if not errors:
+                break
+            # The error can come from what we added to the file. The last one of a part is the cause.
+            files = {Path(error[-1].url().toLocalFile()) for error in errors}
+            if not [file for file in files if file.is_relative_to(folder) and self.hot.use_plain(file.relative_to(folder).as_posix())]:
+                raise Broken(self.find_place(errors[0]))
+            delete(engine)
+        runtime = QtQml.QQmlComponent(engine, engine)
+        address = QtCore.QUrl.fromLocalFile(str(Path(__file__).with_name("runtime.js"))).toString(QtCore.QUrl.FullyEncoded)
+        runtime.setData(f'import QtQml 2.15; import "{address}" as Runtime; QtObject {{ property var it: Runtime.shared }}'.encode(), QtCore.QUrl())
+        engine.runtime = runtime.create()
+        engine.warnings.connect(self.hear_warnings)
         # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
-        entry = parts.get(str(self.folder / self.config.entry))
+        entry = parts.get(str(folder / self.config.entry))
         if not entry:
             raise Broken(self.find_missing_entry())
+        if self.hot.has_new_font:
+            (QtGui.QFontDatabase() if qt.version == 5 else QtGui.QFontDatabase).removeAllApplicationFonts()
+            self.hot.has_new_font = False
         page = entry.beginCreate(engine.rootContext())
         if not page:
             raise Broken(self.find_place(entry.errors()))
@@ -206,9 +257,14 @@ class WindowPreview(Preview):
     def find_place(self, errors):
         # The last error is the cause. Those before it tell which files wait for that one.
         error = errors[-1]
-        path = Path(error.url().toLocalFile())
-        name = path.relative_to(self.folder) if path.is_relative_to(self.folder) else path
-        return self.find_problem(name, error.description(), error.line(), error.column())
+        return self.find_problem(error.url().toLocalFile(), error.description(), error.line(), error.column())
+
+    def hear_warnings(self, warnings):
+        for warning in warnings:
+            _, late, reason = warning.description().partition(LATE)
+            if late:
+                # Not inside the code of the app that gave the warning.
+                QtCore.QTimer.singleShot(0, lambda reason=reason: self.hear_late(reason))
 
     def load(self):
         engine, entry, page, part = self.compile()

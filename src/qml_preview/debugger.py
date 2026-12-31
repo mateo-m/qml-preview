@@ -63,7 +63,7 @@ class Debugger(QtCore.QObject):
         """`find_file` takes the path that the program opens. It gives bytes, a list of names, or None for the program's own file."""
         super().__init__(parent)
         self.find_file, self.socket, self.data, self.answers, self.query = find_file, None, b"", {}, 0
-        self.is_connected = False
+        self.is_connected, self.refused = False, set()
         self.server = QtNetwork.QLocalServer(self)
         self.server.setSocketOptions(QtNetwork.QLocalServer.UserAccessOption)
         if not self.server.listen(f"qml-preview-{uuid4().hex}"):
@@ -116,15 +116,25 @@ class Debugger(QtCore.QObject):
         path = message.read_text()
         found = self.find_file(path)
         if found is None:
+            self.refused.add(path)
             self.tell_preview(ERROR, write_text(path))
         elif isinstance(found, bytes):
             self.tell_preview(FILE, write_text(path) + write_data(found))
         else:
             self.tell_preview(DIRECTORY, write_text(path) + write_texts(found))
 
-    def forget_files(self):
-        """The program asks again for each file that it compiles. The open objects stay."""
+    def forget_answers(self):
+        """The program asks again for each file that it reads."""
         self.tell_preview(CLEAR_CACHE)
+
+    def forget_files(self):
+        """The program compiles each file again when it needs it. The open objects stay."""
+        self.forget_answers()
+        # The program never asks again for a file that we refused, until it loads something below it.
+        for path in [path for path in self.refused if self.find_file(path) is not None]:
+            self.refused.remove(path)
+            url = f"qrc{path}" if path.startswith(":") else QtCore.QUrl.fromLocalFile(path).toString()
+            self.tell_preview(LOAD, write_data(f"{url}{BAD_FILE}".encode()))
         # Only this command makes the engine forget its compiled files.
         self.tell_preview(LOAD, write_data(f"qrc{BAD_FILE}".encode()))
 

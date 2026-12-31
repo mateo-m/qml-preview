@@ -52,9 +52,12 @@ The preview starts the program, and answers when it asks for its QML files. The 
 
 ## What happens on a save
 
-1. The open program compiles all the new files. If one has an error, the app stays open, and the error card lies over it.
-2. The preview reads the state with the [state keeper](keep-your-place.md), and starts the program again with the new files.
-3. The window goes to its old place, and the keeper puts the state back.
+The open program compiles the new files. If one has an error, the app stays open, and the error card lies over it.
+
+Many changes are then [hot updates](hot-reload.md): the program goes on, with all its C++ objects and what they contain. For the others:
+
+1. The preview reads the state with the [state keeper](keep-your-place.md), and starts the program again with the new files.
+2. The window goes to its old place, and the keeper puts the state back.
 
 If the program stops with an error, the card shows its last lines. Save a file to start it again.
 
@@ -62,9 +65,9 @@ If the program stops with an error, the card shows its last lines. Save a file t
 
 | | An app without `program` | With `program` |
 | --- | --- | --- |
-| Reload | A new copy of the app in the same window | A new start of the program, thus the C++ objects also start again |
-| Keys | <kbd>F2</kbd> is Menu, <kbd>F11</kbd> is full screen | The keys of your app only. <kbd>Esc</kbd> hides the error card in both. |
-| Last picture during a reload | Stays until the keeper is ready | No |
+| New start | A new copy of the app in the same window | A new start of the program, thus the C++ objects also start again |
+| Keys | <kbd>F2</kbd> is Menu, <kbd>F5</kbd> opens the app again, <kbd>F11</kbd> is full screen | The keys of your app only. <kbd>Esc</kbd> hides the error card in both. |
+| Last picture during a new start | Stays until the keeper is ready | No |
 | `Settings` | Goes to a file of the preview | Goes where the program puts it |
 | `video` and the `fbx` stand-ins | Work | Not there. The program has its own modules. |
 | `press` in [a check](../README.md#test-an-app-from-a-script) | Works | Needs the `QtTest` QML module, which each Qt installation for development has |
@@ -73,5 +76,5 @@ If the program stops with an error, the card shows its last lines. Save a file t
 ## Limits
 
 - The program must have one QML engine.
-- On Qt 5.15, `QmlPreview` clears the compiled files one time after the start. A page that the program opens later then has its own copy of the variables in a `.pragma library` script. On Qt 6 it does not.
+- The program can forget its compiled files: on Qt 5.15 one time after the start, and on both versions after an error in a save of more than one file. A page that opens later then has its own copy of the variables in a `.pragma library` script.
 - The preview talks to the program over a local socket that only your user account can open. The debugger can run any JavaScript in the app, thus never put `QT_QML_DEBUG` in a release.

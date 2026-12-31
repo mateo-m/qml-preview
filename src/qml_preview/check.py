@@ -27,13 +27,18 @@ class Check:
 
     @property
     def page(self):
-        """The root item of the open version. A reload gives a new one. With `program`, it is a number."""
+        """The root item of the open version. A hot update keeps it. With `program`, it is a number."""
         return self.preview.page
 
     @property
     def problem(self):
         """What the card shows, as a dictionary with `place`, `message` and `code`, or None."""
         return self.preview.problem
+
+    @property
+    def updates(self):
+        """What each version did, as in the terminal: "hot update", "opened", or "opened again: " with the reason."""
+        return self.preview.updates
 
     def read_texts(self):
         return self.preview.read_texts()

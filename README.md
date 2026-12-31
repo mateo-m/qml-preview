@@ -1,8 +1,9 @@
 # qml-preview
 
-Live preview of QML apps on a computer. It runs your QML files on Qt 5.15 or Qt 6 in a window, and loads them again on each save.
+Live preview of QML apps on a computer. It runs your QML files on Qt 5.15 or Qt 6 in a window, and shows each save in the app that runs.
 
-- **It keeps your place.** With one small file that you write, your app opens again on the same page.
+- **It changes the open app.** [Hot updates](docs/hot-reload.md) keep the typed text, the scroll positions, the focus and the timers.
+- **It keeps your place.** Some changes need a new start. With one small file that you write, your app then opens again on the same page.
 - **It keeps the last good version.** A save with an error does not close your app. A card shows the message, the file, the line and the code.
 - **It runs apps with C++ types.** Name the program of your app, and the preview gives it the new QML files.
 - **It builds for you.** If your app needs a bundler, the preview runs your build command and keeps it open between two builds.
@@ -15,7 +16,7 @@ For apps on phones and other devices, look at [Felgo QML Hot Reload](https://fel
 - Windows 10 or 11.
 - [uv](https://docs.astral.sh/uv/). It also gets the correct Python and Qt.
 
-The automatic tests also pass on Ubuntu, without a screen. Nobody has tested the window on Linux or macOS yet.
+Nobody has tested this version on Linux or macOS yet.
 
 ## Start in five minutes
 
@@ -71,11 +72,11 @@ The automatic tests also pass on Ubuntu, without a screen. Nobody has tested the
 	qml-preview clock
 	```
 
-7. Change `color` to `"gold"` in `main.qml`, and save. The window shows the new color.
+7. Press <kbd>Enter</kbd> to make the text large. Then change `color` to `"gold"` in `main.qml`, and save. The text gets the new color and stays large.
 
 8. Delete the last `}` of `main.qml`, and save. The window shows the error over your app. Put the `}` back, and the card goes away.
 
-Each reload starts your app from its first page. [Keep your place](docs/keep-your-place.md) tells how to change that.
+A change that needs a new start opens your app on its first page. [Keep your place](docs/keep-your-place.md) tells how to change that.
 
 ## Keys
 
@@ -84,6 +85,7 @@ Each reload starts your app from its first page. [Keep your place](docs/keep-you
 | Arrows, <kbd>Enter</kbd> | Arrows, OK |
 | <kbd>Esc</kbd> | Back. If the error card is open, <kbd>Esc</kbd> hides the card. |
 | <kbd>F2</kbd> | Menu |
+| <kbd>F5</kbd> | None. It opens your app again. |
 | <kbd>F11</kbd> | None. It turns full screen on and off. |
 
 ## Commands
@@ -103,8 +105,8 @@ A shortcut points to the Python that ran `install`. Use `uv tool install` first,
 
 1. The build command runs, if the changed file is one of its inputs.
 2. The preview writes the changed files in its own copy of your app.
-3. It compiles all the QML files, also those of pages that are not open.
-4. It opens the new version. With a [state keeper](docs/keep-your-place.md), it also goes back to the same page, and the last picture stays on the screen until that page is ready.
+3. It compiles them, also those of pages that are not open.
+4. It changes the open app, or opens it again. [Hot updates](docs/hot-reload.md) tells which one, and why. After a new start with a [state keeper](docs/keep-your-place.md), the last picture stays on the screen until your page is ready.
 
 If one of these steps fails, the open version stays, and the copy goes back to its last good files.
 
@@ -174,7 +176,8 @@ On Qt 6, import `Qt` from `PySide6.QtCore`. One process can open apps of one ver
 | `evaluate(words)` | The value of a QML expression, in the scope of the root item. |
 | `take_picture(file)` | Writes a picture of the app. |
 | `problem` | What the error card shows: `place`, `message` and `code`. `None` without a card. |
-| `page` | The root item or window of the app. A reload gives a new one. |
+| `updates` | What each version did, as in the terminal: `"opened"`, `"hot update"`, or `"opened again: "` with the reason. |
+| `page` | The root item or window of the app. A hot update keeps it, and a new start gives a new one. |
 
 ## Reference
 
@@ -182,7 +185,8 @@ On Qt 6, import `Qt` from `PySide6.QtCore`. One process can open apps of one ver
 - [Qt versions](docs/qt-versions.md)
 - [Apps with C++ types](docs/cpp-apps.md)
 - [The build command](docs/build-command.md)
-- [Keep your place over a reload](docs/keep-your-place.md)
+- [Hot updates](docs/hot-reload.md)
+- [Keep your place over a new start](docs/keep-your-place.md)
 - [The `fbx` stand-ins](docs/stand-ins.md), also for `qml` and `qmltestrunner` without the preview
 - [Compared with the tools of Qt and Felgo](docs/compared.md)
 
@@ -190,7 +194,6 @@ On Qt 6, import `Qt` from `PySide6.QtCore`. One process can open apps of one ver
 
 - The preview shows your QML, not a Freebox Player. Its speed, fonts, video engine and system pages are those of your computer.
 - Your app has all the rights of your user account. Preview only apps that you trust.
-- Qt reads a font file once. After you change one, close the preview and open it again.
 
 ## Develop
 

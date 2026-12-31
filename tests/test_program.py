@@ -36,6 +36,8 @@ def test_an_edit_an_error_and_a_recovery(tasks):
         assert check.sees("Half a task")
         assert check.evaluate("[width, height]") == [700, 400]
 
+        assert check.updates == ["opened", "hot update"]
+
         good = (tasks.folder / "qml/TaskRow.qml").read_text(encoding="utf-8")
         tasks.write("qml/TaskRow.qml", good.replace("radius: 12", "radius: 12 12"))
         check.wait_for_text("Update failed")
@@ -49,6 +51,51 @@ def test_an_edit_an_error_and_a_recovery(tasks):
         check.wait_for_text("Done: Write the model")
         assert not check.sees("Update failed")
         assert check.sees("Half a task")
+        assert check.updates[-1].startswith("opened again: ")
+
+
+def test_a_hot_update_keeps_the_objects_in_cpp(tasks):
+    with open_hidden(tasks.folder) as check:
+        check.press(Qt.Key_H, Qt.Key_I, Qt.Key_Return)
+        check.wait_for_text("○  hi")
+        check.evaluate("draft.text = 'Half a task'")
+        process = check.preview.process
+        tasks.change("qml/TaskRow.qml", '"✓  "', '"Done: "')
+        check.wait_for_text("Done: Write the model")
+        # A new row is made from the old compiled file, and gets the update.
+        check.evaluate("(tasks.add('late'), tasks.toggle(3))")
+        check.wait_for_text("Done: late")
+        assert check.sees("○  hi")
+        assert check.sees("Half a task")
+        assert check.preview.process is process
+        assert check.updates == ["opened", "hot update"]
+
+
+def test_a_late_part_that_cannot_get_its_update_starts_the_program_again(tasks):
+    tasks.change("qml/Main.qml", "\tColumn {\n\t\tx: 48", """\tLoader {
+\t\tid: late
+
+\t\tactive: false
+\t\tsourceComponent: Component { Text { text: "Late " + color.width; Item { id: color; width: 5 } } }
+\t}
+\tColumn {
+\t\tx: 48""")
+    with open_hidden(tasks.folder) as check:
+        tasks.change("qml/Main.qml", '"Late "', '"Later "')
+        check.wait_until(lambda: len(check.updates) == 2, "No update")
+        check.evaluate("late.active = true")
+        check.wait_until(lambda: len(check.updates) == 3, "The late part stays old")
+        assert check.updates[1:] == ["hot update", "opened again: color is an id and a property"]
+
+
+def test_a_file_that_was_missing_can_come_later(tasks):
+    with open_hidden(tasks.folder) as check:
+        tasks.change("qml/Main.qml", "\t\tListView {", "\t\tHint {}\n\n\t\tListView {")
+        check.wait_until(lambda: check.problem, "No card")
+        assert "Hint is not a type" in check.problem["message"]
+        tasks.write("qml/Hint.qml", 'import QtQuick 2.15\n\nText { text: "Type a task" }\n')
+        check.wait_for_text("Type a task")
+        assert not check.problem
 
 
 def test_a_new_file_needs_no_build(tasks):
@@ -73,3 +120,21 @@ def test_a_program_that_is_not_there(tasks):
     tasks.configure(program=["build/no-such-program"])
     with open_hidden(tasks.folder) as check:
         assert "Build the app first" in check.problem["message"]
+        with pytest.raises(RuntimeError, match="No version of the app is open"):
+            check.evaluate("count")
+
+
+def test_a_singleton(tasks):
+    tasks.write("qml/a/qmldir", "singleton Theme 1.0 Theme.qml\n")
+    tasks.write("qml/a/Theme.qml", 'pragma Singleton\nimport QtQuick 2.15\n\nQtObject { property string word: "Runs on Qt " }\n')
+    tasks.change("qml/Main.qml", "import QtQuick 2.15", 'import QtQuick 2.15\nimport "a"')
+    tasks.change("qml/Main.qml", '"Tasks on Qt "', "Theme.word")
+    with open_hidden(tasks.folder) as check:
+        check.evaluate("draft.text = 'Half a task'")
+        assert check.read_texts()[0].startswith("Runs on Qt")
+        tasks.change("qml/a/Theme.qml", "Runs", "Works")
+        check.wait_until(lambda: check.read_texts()[0].startswith("Works on Qt"), "No update")
+        assert check.updates == ["opened", "hot update"]
+        tasks.change("qml/Main.qml", "import QtQuick 2.15", "import QtQuick 2.14")
+        check.wait_until(lambda: len(check.updates) == 3, "No new start")
+        assert check.read_texts()[0].startswith("Works on Qt")

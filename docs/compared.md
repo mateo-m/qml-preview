@@ -7,13 +7,13 @@ What each tool does, from its own documentation, read on 31 December 2026. "Not 
 
 | | Qt 6.12 | Felgo | qml-preview |
 | --- | --- | --- | --- |
-| Versions of Qt | [Hot reload from 6.12](https://www.qt.io/blog/hot-reload-in-qt-6.12). Before, a full reload. | [Qt 5 and Qt 6](https://felgo.com/qml-hot-reload) | Qt 5.15 |
-| Changed value, binding or function | Changed in the running app | Changed in the running app | Full reload |
-| Added or removed item | The component keeps its root, and its other objects are new. If this fails, the component around it is made again. | Changed in the running app, also new properties and signals | Full reload |
-| When a hot change is impossible | The app restarts, and gets the recorded input again | [Full reload](https://felgo.com/doc/felgo-qml-hot-reload/) | Full reload |
+| Versions of Qt | [Hot reload from 6.12](https://www.qt.io/blog/hot-reload-in-qt-6.12). Before, a full reload. | [Qt 5 and Qt 6](https://felgo.com/qml-hot-reload) | [Qt 5.15 and Qt 6](qt-versions.md) |
+| Changed value, binding or function | Changed in the running app | Changed in the running app | Changed in the running app, when [the result is sure](hot-reload.md) |
+| Added or removed item | The component keeps its root, and its other objects are new. If this fails, the component around it is made again. | Changed in the running app, also new properties and signals | An item: added or removed in the running app. A new property or signal: the item is made again, or a new start for the root of a file. |
+| When a hot change is impossible | The app restarts, and gets the recorded input again | [Full reload](https://felgo.com/doc/felgo-qml-hot-reload/) | A new start, and the reason in the terminal |
 | Place in the app after a full reload | Recorded input is replayed | Not documented | Your [state keeper](keep-your-place.md) puts it back |
 | Error in a save | In the output of the tool | [On the screen, over the last good version](https://felgo.com/qml-hot-reload) | On the screen, over the last good version, with file, line and code |
-| Your own C++ types | Yes. The app must be built with `QT_QML_DEBUG`. | Yes. You add their module [to your `main.cpp`](https://felgo.com/doc/felgo-qml-hot-reload/). | No |
+| Your own C++ types | Yes. The app must be built with `QT_QML_DEBUG`. | Yes. You add their module [to your `main.cpp`](https://felgo.com/doc/felgo-qml-hot-reload/). | [Yes](cpp-apps.md). The program must be built with `QT_QML_DEBUG`. |
 | Phones and other devices | Android and Boot to Qt, [through Qt Creator](https://doc.qt.io/qtcreator/creator-live-preview-devices.html) | All the platforms of Qt | No |
 | Several devices at once | Not documented | [Any number](https://felgo.com/qml-hot-reload) | No |
 | Log | In the output of the tool | [One log window for each device](https://felgo.com/doc/felgo-qml-hot-reload/) | In the terminal |
@@ -33,6 +33,21 @@ Felgo:
 - C++ needs a build.
 - The device and the computer must be on the same local network.
 - If your app loads its pages with their `Reloader`, a change in the main file has no effect.
+
+## Where Felgo is stronger
+
+It shows your app on phones, on other devices and on many of them at once. It also changes more in the running app: a new property or signal on the root of a file needs a new start here. It is a product with support.
+
+## What we left out
+
+| Feature | Why |
+| --- | --- |
+| Another device on the network | The debugger of Qt has no password, thus an open port would give your device to the network. |
+| Several window sizes at once | You can change the size of the window, and a hot update keeps it. |
+| A log window | The terminal has the log. |
+| Click an item to open its line | The error card has the file and the line, and a search for the text on the screen finds the rest. |
+| Switches for the density, the language and the theme | Each app has its own way to set these. |
+| Recorded input after a new start | Input that is played again does not know about answers from a server. The state keeper does. |
 
 ## What does not exist
 

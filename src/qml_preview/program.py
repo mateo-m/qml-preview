@@ -1,6 +1,7 @@
 """Run the program of an app, and give it the QML files of its next version. A program can have its own C++ types."""
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import deque
@@ -12,7 +13,8 @@ from threading import Thread
 from . import qt
 from .build import NO_CONSOLE
 from .debugger import Debugger
-from .preview import ERROR, Preview
+from .hot import IMPORT_PLACE, SCRIPTS, Cold
+from .preview import ERROR, LATE, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, Signal
 from .window import Cover, create_window, read_texts
@@ -20,8 +22,11 @@ from .window import Cover, create_window, read_texts
 HERE = Path(__file__).parent
 # Our own files, as the program sees them.
 OURS = ":/qml-preview/"
+IMPORT = f'import "qrc{OURS}runtime.js" as QmlPreviewRuntime;'
 # A program without the QML debugger says nothing about that.
 CONNECT_LIMIT = 30_000
+# The engine reads a file one time. Under another name, it compiles the new text of `Main.qml` next to the old one: `Main__7.qml`.
+COPY = re.compile(r"__\d+(?=\.\w+$)")
 
 
 def read_file(path):
@@ -32,6 +37,7 @@ def read_file(path):
 
 class ProgramPreview(Preview):
     stopped = Signal(object)
+    failed_late = Signal(str)
 
     def __init__(self, config, data, is_hidden=False):
         super().__init__(config, data)
@@ -41,6 +47,8 @@ class ProgramPreview(Preview):
         self.process = self.debugger = self.page = self.root = self.own_size = None
         self.words, self.next, self.is_busy = deque(maxlen=12), None, False
         self.stopped.connect(self.hear_end)
+        self.failed_late.connect(self.hear_late)
+        self.copies, self.is_checking = 0, False
 
     def take(self, prepared):
         # The preview hears about a next version while it waits for the program.
@@ -61,11 +69,9 @@ class ProgramPreview(Preview):
 
     def evaluate(self, words):
         """The value of a JavaScript expression, in the scope of the root object of the app."""
+        if self.page is None:
+            raise RuntimeError(NOTHING_OPEN)
         return self.debugger.evaluate(words, self.page)
-
-    def ask(self, name, *values):
-        """Call a function of `runtime.js`."""
-        return self.evaluate(f"JSON.qmlPreview.{name}({', '.join(['this', *map(json.dumps, values)])})")
 
     def read_texts(self):
         return read_texts(self.window) if self.page is None else self.ask("readTexts")
@@ -99,10 +105,11 @@ class ProgramPreview(Preview):
     def restart(self):
         place = None
         if self.page is not None:
-            self.check()
+            self.check_all()
             place = self.ask("readPlace")
             self.state = self.state or self.ask_keeper("read") or ""
         self.end_program()
+        self.hot.prepare()
         self.start_program()
         self.opened_keeper = self.read_keeper()
         self.debugger.evaluate(f"void Qt.createQmlObject('import QtQml 2.15; import \"qrc{OURS}runtime.js\" as Runtime; QtObject {{ property var it: Runtime.shared }}', this)", self.page)
@@ -127,30 +134,62 @@ class ProgramPreview(Preview):
             print(error, file=sys.stderr)
             return None
 
-    def check(self):
-        """Let the open program compile the new files, and raise the first error."""
-        self.debugger.forget_files()
-        names = sorted(path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*.qml"))
+    def check(self, names):
+        self.copies += 1
+        copies = [f"{stem}__{self.copies}{dot}{end}" for name in names if name.endswith((".qml", *SCRIPTS)) for stem, dot, end in [name.rpartition(".")]]
+        try:
+            self.compile(copies)
+        except Broken:
+            # Each of them saw the old text of the others.
+            if len(copies) > 1:
+                raise Cold("more than one file changed, and they need each other") from None
+            raise
+
+    def check_all(self):
+        """Compile all the files of the next version together. The open objects stay."""
+        self.is_checking = True
+        try:
+            self.debugger.forget_files()
+            # Qt compiles a singleton together with the first file that uses it.
+            self.compile(sorted(path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*.qml") if not SINGLETON.search(path.read_bytes())))
+        finally:
+            self.is_checking = False
+            self.debugger.forget_files()
+
+    def compile(self, names):
+        """Let the open program compile these files, and raise the first error."""
         urls = [f"qrc{self.root}{name}" if self.root.startswith(":") else QtCore.QUrl.fromLocalFile(self.root + name).toString() for name in names]
         if self.config.keeper:
             urls.append(f"qrc{OURS}keeper/{self.config.keeper.name}")
-        words = self.evaluate("%s.map(function (url) { return Qt.createComponent(url).errorString(); }).filter(Boolean)[0]" % json.dumps(urls))
+        words = self.evaluate("""%s.map(function (url) {
+            if (/\\.qml$/.test(url)) return Qt.createComponent(url).errorString();
+            try { Qt.createQmlObject("import QtQml 2.15; import " + JSON.stringify(url) + " as Script; QtObject {}", this).destroy(); }
+            catch (error) { return error.qmlErrors.map(function (one) { return one.fileName + ":" + one.lineNumber + ":" + one.columnNumber + ": " + one.message; }).join("\\n"); }
+        }, this).filter(Boolean)[0]""" % json.dumps(urls))
         if words:
-            self.debugger.forget_files()
             raise Broken(self.find_place(words.splitlines()))
 
-    def find_place(self, lines):
-        """The last line with a place tells the cause. Those before it tell which files wait for that one."""
+    def apply(self, job):
+        # It keeps each file that it read, also the pictures.
+        self.debugger.forget_answers()
+        return super().apply(job)
+
+    def find_error(self, lines):
+        """The path, message, line and column in the last line with a place. Those before it tell which files wait for that one."""
         for line in reversed(lines):
             if found := ERROR.search(line):
                 url, row, column, message = found.groups()
                 path = url.removeprefix("qrc") if url.startswith("qrc") else QtCore.QUrl(url).toLocalFile()
-                if path.startswith(f"{OURS}keeper/"):
-                    name = self.config.keeper.with_name(path.rpartition("/")[2])
-                else:
-                    name = path.removeprefix(self.root or "")
-                return self.find_problem(name, message, int(row), int(column or 0))
+                return COPY.sub("", path.removeprefix(self.root or "")), message, int(row), int(column or 0)
         return None
+
+    def find_place(self, lines):
+        if not (error := self.find_error(lines)):
+            return None
+        path, *rest = error
+        if path.startswith(f"{OURS}keeper/"):
+            path = self.config.keeper.with_name(path.rpartition("/")[2])
+        return self.find_problem(path, *rest)
 
     def find_file(self, path):
         """What the program reads at `path`: bytes, the names in a folder, or None for its own file."""
@@ -165,7 +204,14 @@ class ProgramPreview(Preview):
             self.root = path.removesuffix(entry)
         if self.root and f"{path}/".startswith(self.root):
             # Qt 6 asks for `folder//File.qml`.
-            return read_file(self.folder / path[len(self.root):].lstrip("/").replace("//", "/"))
+            name = path[len(self.root):].lstrip("/").replace("//", "/")
+            if self.is_checking:
+                return read_file(self.folder / name)
+            found = read_file(self.hot.running / name)
+            if found is None and COPY.search(name):
+                # The `qmldir` does not name the copy.
+                return SINGLETON.sub(b"", (self.folder / COPY.sub("", name)).read_bytes())
+            return found.replace(IMPORT_PLACE.encode(), IMPORT.encode(), 1) if name.endswith(".qml") and found else found
         # After "none" for a folder, the program never asks for a file below it.
         if any(folder.source.is_relative_to(path) for folder in self.config.folders):
             return read_file(Path(path))
@@ -197,6 +243,11 @@ class ProgramPreview(Preview):
             self.page = self.find_page()
         except Broken:
             self.end_program()
+            # The error can come from what we added to the file.
+            error = self.find_error([*self.words])
+            if error and self.hot.use_plain(error[0]):
+                self.start_program()
+                return
             raise
 
     def find_page(self):
@@ -222,6 +273,9 @@ class ProgramPreview(Preview):
         for line in process.stdout:
             self.words.append(line.rstrip())
             print(line, end="", file=sys.stderr)
+            _, late, reason = line.partition(LATE)
+            if late:
+                self.failed_late.emit(reason.strip())
         process.wait()
         self.stopped.emit(process)
 
