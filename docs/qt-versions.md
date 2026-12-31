@@ -36,4 +36,6 @@ If the Qt of an app is not there, the preview tells which extra to install.
 | Video | Needs `"video": true` and the `video` extra on Windows | Needs the `qt6-all` extra. `"video"` changes nothing. |
 | The [`fbx` stand-ins](stand-ins.md) | Work in the preview, and with the tools of Qt | Tested in the preview only |
 
+The root of your app can be an item, or a window such as `Window` or `ApplicationWindow`. The preview shows an item in a window of its own.
+
 All other parts of the preview work the same on both. The automatic tests run on both.

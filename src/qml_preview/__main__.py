@@ -12,12 +12,12 @@ os.environ.setdefault("QT_MULTIMEDIA_PREFERRED_PLUGINS", "windowsmediafoundation
 
 
 def open_preview(config):
-    from .window import Preview, create_app, find_data_folder
+    from .window import create_app, find_data_folder, make_preview
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("qml-preview." + config.name.replace(" ", "-"))
     app = create_app(config)
-    preview = Preview(config, find_data_folder())
+    preview = make_preview(config, find_data_folder())
     preview.start()
     code = app.exec()
     preview.close()

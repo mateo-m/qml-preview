@@ -1,4 +1,5 @@
 """The Qt that this process previews with: PyQt5 for Qt 5.15, or PySide6 for Qt 6."""
+import os
 from pathlib import Path
 
 from .config import ConfigError
@@ -8,17 +9,21 @@ version = None
 
 def choose(wanted):
     """Load one Qt. The other modules take its parts from here, thus they come after this call."""
-    global version, QtCore, QtGui, QtQml, QtQuick, QtTest, Signal, Slot, delete, qml_folder
-    if version not in (None, wanted):
+    global version, environment, QtCore, QtGui, QtNetwork, QtQml, QtQuick, QtTest, Signal, Slot, delete, qml_folder
+    if version == wanted:
+        return
+    if version:
         raise ConfigError(f"this process already uses Qt {version}, and the app asks for Qt {wanted}. Open it in another process")
+    # On Windows, both bindings put their own libraries of Qt on the PATH. The program of an app has other ones.
+    environment = dict(os.environ)
     try:
         if wanted == 5:
             import PyQt5
-            from PyQt5 import QtCore, QtGui, QtQml, QtQuick, QtTest, sip
+            from PyQt5 import QtCore, QtGui, QtNetwork, QtQml, QtQuick, QtTest, sip
             Signal, Slot, delete = QtCore.pyqtSignal, QtCore.pyqtSlot, sip.delete
             qml_folder = Path(PyQt5.__file__).parent / "Qt5/qml"
         else:
-            from PySide6 import QtCore, QtGui, QtQml, QtQuick, QtTest
+            from PySide6 import QtCore, QtGui, QtNetwork, QtQml, QtQuick, QtTest
             from shiboken6 import delete
             Signal, Slot = QtCore.Signal, QtCore.Slot
             qml_folder = Path(QtCore.QLibraryInfo.path(QtCore.QLibraryInfo.LibraryPath.QmlImportsPath))

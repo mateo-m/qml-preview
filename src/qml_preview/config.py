@@ -35,6 +35,8 @@ class Config:
     keeper: Path | None
     has_video: bool
     qt: int
+    imports: tuple[Path, ...]
+    program: tuple[str, ...]
 
 
 class Fields:
@@ -74,12 +76,19 @@ class Fields:
             self.fail(field, f"must point to a {'folder' if is_folder else 'file'}, and {text} is not one")
         return path
 
-    def read_paths(self, field):
+    def read_paths(self, field, is_folder=None):
         texts = self.read(field, list, "a list of paths", [])
         for at, text in enumerate(texts):
             if not isinstance(text, str) or not text:
                 self.fail(f"{field}[{at}]", f"must be a path, not {json.dumps(text)}")
-        return tuple(self.find_path(f"{field}[{at}]", text) for at, text in enumerate(texts))
+        return tuple(self.find_path(f"{field}[{at}]", text, is_folder) for at, text in enumerate(texts))
+
+    def read_words(self, field, default=REQUIRED):
+        """A program and its arguments."""
+        words = self.read(field, list, "a list of words", default)
+        if words != default and not (words and all(isinstance(word, str) and word for word in words)):
+            self.fail(field, f"must be a list of words, not {json.dumps(words)}")
+        return tuple(words)
 
     def read_inner(self, field, text):
         """A path inside the app."""
@@ -105,10 +114,7 @@ def read_folder(file, value, at):
 
 def read_build(file, value):
     fields = Fields(file, value, "build")
-    command = fields.read("command", list, "a list of words")
-    if not command or not all(isinstance(word, str) and word for word in command):
-        fields.fail("command", f"must be a list of words, not {json.dumps(command)}")
-    build = Build(tuple(command), fields.read_paths("watch"), fields.read_paths("restart"))
+    build = Build(fields.read_words("command"), fields.read_paths("watch"), fields.read_paths("restart"))
     fields.end()
     return build
 
@@ -142,6 +148,8 @@ def read_config(path):
         keeper=None if keeper is None else fields.find_path("keeper", keeper, is_folder=False),
         has_video=fields.read("video", bool, "true or false", False),
         qt=fields.read_choice("qt", (5, 6), 5),
+        imports=fields.read_paths("imports", is_folder=True),
+        program=fields.read_words("program", ()),
     )
     fields.end()
     if not config.folders and not config.build:

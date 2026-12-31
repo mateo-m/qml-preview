@@ -33,6 +33,49 @@ def test_a_save_reloads_the_app_and_keeps_the_place(app):
         assert check.window.geometry() == place
 
 
+def test_an_app_with_its_own_window(app):
+    app.write("app/main.qml", """import QtQuick 2.15
+import QtQuick.Window 2.15
+
+Window {
+    property int count: 0
+    property string page: "Home"
+    width: 640
+    height: 360
+    visible: true
+    title: "Own window"
+    TextInput { id: words; focus: true; width: 200; Keys.onUpPressed: count++ }
+    Text { y: 40; text: "Count " + count }
+}
+""")
+    with open_hidden(app.folder) as check:
+        first = check.window
+        assert (first.width(), first.height()) == (640, 360)
+        check.press(UP, Qt.Key_A)
+        assert check.read_texts() == ["a", "Count 1"]
+        first.resize(700, 400)
+        app.change("app/main.qml", '"Count "', '"Total "')
+        check.wait_for_text("Total 1")
+        assert (check.window.width(), check.window.height()) == (700, 400)
+
+        app.change("app/main.qml", "width: 640", "width: 800")
+        check.wait_until(lambda: check.window.width() == 800, "No new size")
+
+        app.change("app/main.qml", "Window {", "Window { 1")
+        wait_for_card(check)
+        assert check.sees("Total 1")
+
+
+def test_a_module_from_an_import_path(app):
+    app.write("modules/Shapes/qmldir", "module Shapes\nBadge 1.0 Badge.qml\n")
+    app.write("modules/Shapes/Badge.qml", 'import QtQuick 2.15\n\nText { text: "Badge" }\n')
+    app.configure(imports=["modules"])
+    app.change("app/main.qml", "import QtQuick 2.15", "import QtQuick 2.15\nimport Shapes 1.0")
+    app.change("app/main.qml", "            Title { text: app.page }", "            Badge {}\n            Title { text: app.page }")
+    with open_hidden(app.folder) as check:
+        assert check.sees("Badge")
+
+
 def test_two_saves_in_a_row_keep_the_place(app):
     app.change("preview/State.qml", "keeper.restored();", "app.wait(keeper.restored);")
     app.change("app/main.qml", "    Settings {", "    function wait(next) { late.next = next; late.start(); }\n    Timer { id: late; property var next; interval: 800; onTriggered: late.next() }\n    Settings {")

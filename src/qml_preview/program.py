@@ -1,0 +1,253 @@
+"""Run the program of an app, and give it the QML files of its next version. A program can have its own C++ types."""
+import json
+import os
+import subprocess
+import sys
+from collections import deque
+from contextlib import suppress
+from pathlib import Path
+from shutil import which
+from threading import Thread
+
+from . import qt
+from .build import NO_CONSOLE
+from .debugger import Debugger
+from .preview import ERROR, Preview
+from .problem import Broken, describe
+from .qt import QtCore, Signal
+from .window import Cover, create_window, read_texts
+
+HERE = Path(__file__).parent
+# Our own files, as the program sees them.
+OURS = ":/qml-preview/"
+# A program without the QML debugger says nothing about that.
+CONNECT_LIMIT = 30_000
+
+
+def read_file(path):
+    if path.is_dir():
+        return sorted(item.name for item in path.iterdir())
+    return path.read_bytes() if path.is_file() else None
+
+
+class ProgramPreview(Preview):
+    stopped = Signal(object)
+
+    def __init__(self, config, data, is_hidden=False):
+        super().__init__(config, data)
+        self.is_hidden = is_hidden
+        # Shows the card when there is no program that can show it.
+        self.window, self.cover = create_window(is_hidden), None
+        self.process = self.debugger = self.page = self.root = self.own_size = None
+        self.words, self.next, self.is_busy = deque(maxlen=12), None, False
+        self.stopped.connect(self.hear_end)
+
+    def take(self, prepared):
+        # The preview hears about a next version while it waits for the program.
+        self.next = prepared
+        if self.is_busy:
+            return
+        self.is_busy = True
+        while self.next is not None:
+            prepared, self.next = self.next, None
+            super().take(prepared)
+        self.is_busy = False
+
+    def set_title(self, text):
+        self.window.setTitle(text)
+
+    def is_loaded(self):
+        return self.page is not None
+
+    def evaluate(self, words):
+        """The value of a JavaScript expression, in the scope of the root object of the app."""
+        return self.debugger.evaluate(words, self.page)
+
+    def ask(self, name, *values):
+        """Call a function of `runtime.js`."""
+        return self.evaluate(f"JSON.qmlPreview.{name}({', '.join(['this', *map(json.dumps, values)])})")
+
+    def read_texts(self):
+        return read_texts(self.window) if self.page is None else self.ask("readTexts")
+
+    def press(self, key):
+        self.ask("press", int(key))
+
+    def is_covered(self):
+        return False
+
+    def take_picture(self, file):
+        self.ask("takePicture", file)
+        return lambda: self.evaluate("JSON.qmlPreview.isDone") is True
+
+    def show_card(self, problem):
+        if self.page is not None:
+            self.ask("show", problem)
+        elif problem and not self.cover:
+            self.cover = Cover(self.window)
+        if self.cover:
+            self.cover.item.setProperty("problem", problem)
+        self.window.setVisible(bool(problem) and self.page is None)
+
+    def load(self):
+        try:
+            self.restart()
+        except RuntimeError as error:
+            self.end_program()
+            raise Broken(describe(str(error))) from None
+
+    def restart(self):
+        place = None
+        if self.page is not None:
+            self.check()
+            place = self.ask("readPlace")
+            self.state = self.state or self.ask_keeper("read") or ""
+        self.end_program()
+        self.start_program()
+        self.opened_keeper = self.read_keeper()
+        self.debugger.evaluate(f"void Qt.createQmlObject('import QtQml 2.15; import \"qrc{OURS}runtime.js\" as Runtime; QtObject {{ property var it: Runtime.shared }}', this)", self.page)
+        own = self.ask("readPlace")
+        size = {name: own[name] for name in ("width", "height")}
+        if place:
+            # A size that changed in the code wins over the one that a person gave the window.
+            self.ask("setPlace", place if size == self.own_size else place | size)
+        self.own_size = size
+        if self.config.keeper:
+            self.ask("keep", f"qrc{OURS}keeper/{self.config.keeper.name}")
+            if self.state:
+                self.ask_keeper("restore", self.state)
+        self.state = ""
+
+    def ask_keeper(self, name, *values):
+        if not self.config.keeper:
+            return None
+        try:
+            return self.evaluate(f"JSON.qmlPreview.askKeeper({', '.join(map(json.dumps, [name, *values]))})")
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
+            return None
+
+    def check(self):
+        """Let the open program compile the new files, and raise the first error."""
+        self.debugger.forget_files()
+        names = sorted(path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*.qml"))
+        urls = [f"qrc{self.root}{name}" if self.root.startswith(":") else QtCore.QUrl.fromLocalFile(self.root + name).toString() for name in names]
+        if self.config.keeper:
+            urls.append(f"qrc{OURS}keeper/{self.config.keeper.name}")
+        words = self.evaluate("%s.map(function (url) { return Qt.createComponent(url).errorString(); }).filter(Boolean)[0]" % json.dumps(urls))
+        if words:
+            self.debugger.forget_files()
+            raise Broken(self.find_place(words.splitlines()))
+
+    def find_place(self, lines):
+        """The last line with a place tells the cause. Those before it tell which files wait for that one."""
+        for line in reversed(lines):
+            if found := ERROR.search(line):
+                url, row, column, message = found.groups()
+                path = url.removeprefix("qrc") if url.startswith("qrc") else QtCore.QUrl(url).toLocalFile()
+                if path.startswith(f"{OURS}keeper/"):
+                    name = self.config.keeper.with_name(path.rpartition("/")[2])
+                else:
+                    name = path.removeprefix(self.root or "")
+                return self.find_problem(name, message, int(row), int(column or 0))
+        return None
+
+    def find_file(self, path):
+        """What the program reads at `path`: bytes, the names in a folder, or None for its own file."""
+        if f"{path}/".startswith(OURS):
+            name = path[len(OURS):]
+            file = HERE / name
+            if self.config.keeper and f"{name}/".startswith("keeper/"):
+                file = self.config.keeper.parent / name[len("keeper/"):]
+            return read_file(file)
+        entry = self.config.entry.as_posix()
+        if self.root is None and path.endswith(f"/{entry}"):
+            self.root = path.removesuffix(entry)
+        if self.root and f"{path}/".startswith(self.root):
+            # Qt 6 asks for `folder//File.qml`.
+            return read_file(self.folder / path[len(self.root):].lstrip("/").replace("//", "/"))
+        # After "none" for a folder, the program never asks for a file below it.
+        if any(folder.source.is_relative_to(path) for folder in self.config.folders):
+            return read_file(Path(path))
+        return None
+
+    def start_program(self):
+        self.words.clear()
+        self.root, self.debugger = None, Debugger(self.find_file, self)
+        name = self.config.program[0]
+        program = which(str(self.config.file.parent / name)) or which(name)
+        if not program:
+            raise Broken(describe(f"The program {name} is not there. Build the app first, or change `program` in preview.json."))
+        imports = os.pathsep.join(map(str, self.config.imports))
+        environment = qt.environment | {
+            "QT_FORCE_STDERR_LOGGING": "1",
+            # The one of Qt 6.12 changes the app at the same time as ours, in another way.
+            "QMLPREVIEW_HOTRELOAD": "0",
+            **{name: os.pathsep.join(filter(None, [imports, qt.environment.get(name)])) for name in ("QML_IMPORT_PATH", "QML2_IMPORT_PATH") if imports},
+        }
+        if self.is_hidden:
+            environment |= {"QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
+            if sys.platform == "win32":
+                environment["QT_QPA_FONTDIR"] = os.path.join(os.environ["WINDIR"], "Fonts")
+        self.process = subprocess.Popen(
+            [program, *self.config.program[1:], self.debugger.argument], cwd=self.config.file.parent, env=environment, encoding="utf-8",
+            errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NO_CONSOLE)
+        Thread(target=self.listen, args=(self.process,), daemon=True).start()
+        try:
+            self.page = self.find_page()
+        except Broken:
+            self.end_program()
+            raise
+
+    def find_page(self):
+        """Wait until the program made the root object of the app."""
+        loop, limit = QtCore.QEventLoop(), QtCore.QTimer(singleShot=True)
+        for signal in (self.debugger.connected, self.debugger.changed, self.stopped, limit.timeout):
+            signal.connect(loop.quit)
+        limit.start(CONNECT_LIMIT)
+        while True:
+            loop.exec()
+            if not self.process:
+                raise Broken(self.last_problem)
+            if self.debugger.is_connected:
+                limit.stop()
+                # Without an answer, the program stopped, and `stopped` follows.
+                with suppress(RuntimeError):
+                    if self.root and (page := self.debugger.find_object(self.root + self.config.entry.as_posix())) is not None:
+                        return page
+            elif not limit.isActive():
+                raise Broken(describe("The program does not talk with the preview. Build it with QT_QML_DEBUG, and let it read its arguments."))
+
+    def listen(self, process):
+        for line in process.stdout:
+            self.words.append(line.rstrip())
+            print(line, end="", file=sys.stderr)
+        process.wait()
+        self.stopped.emit(process)
+
+    def hear_end(self, process):
+        if process is not self.process:
+            return
+        was_open, self.process, self.page = self.page is not None, None, None
+        self.debugger.close()
+        words = [*self.words]
+        self.last_problem = self.find_place(words) or describe("\n".join([f"The program stopped with code {process.returncode}.", *words]))
+        if was_open and process.returncode == 0:
+            QtCore.QCoreApplication.quit()
+        elif was_open and self.is_open():
+            self.show_problem(self.last_problem)
+
+    def end_program(self):
+        process, self.process, self.page = self.process, None, None
+        if self.debugger:
+            self.debugger.close()
+        if process:
+            process.kill()
+            process.wait()
+
+    def close(self):
+        self.live.close()
+        self.end_program()
+        if self.cover:
+            self.cover.close()
+        self.window.close()

@@ -4,6 +4,7 @@ Live preview of QML apps on a computer. It runs your QML files on Qt 5.15 or Qt 
 
 - **It keeps your place.** With one small file that you write, your app opens again on the same page.
 - **It keeps the last good version.** A save with an error does not close your app. A card shows the message, the file, the line and the code.
+- **It runs apps with C++ types.** Name the program of your app, and the preview gives it the new QML files.
 - **It builds for you.** If your app needs a bundler, the preview runs your build command and keeps it open between two builds.
 - **It stays out of your release.** The preview reads your files and adds nothing to them.
 
@@ -173,12 +174,13 @@ On Qt 6, import `Qt` from `PySide6.QtCore`. One process can open apps of one ver
 | `evaluate(words)` | The value of a QML expression, in the scope of the root item. |
 | `take_picture(file)` | Writes a picture of the app. |
 | `problem` | What the error card shows: `place`, `message` and `code`. `None` without a card. |
-| `page` | The root item of the app. A reload gives a new one. |
+| `page` | The root item or window of the app. A reload gives a new one. |
 
 ## Reference
 
 - [preview.json](docs/config.md)
 - [Qt versions](docs/qt-versions.md)
+- [Apps with C++ types](docs/cpp-apps.md)
 - [The build command](docs/build-command.md)
 - [Keep your place over a reload](docs/keep-your-place.md)
 - [The `fbx` stand-ins](docs/stand-ins.md), also for `qml` and `qmltestrunner` without the preview

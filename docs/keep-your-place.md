@@ -52,6 +52,6 @@ If you save again before `restored()`, the next version gets the same text. A ha
 
 An error in the keeper goes to the console, and your app opens on its first page.
 
-The keeper is an item inside your app, and can use timers and connections. It can only read what your app exposes from its root item, such as properties and aliases.
+The keeper is an item inside your app, also if the root of your app is a window. It can use timers and connections. It can only read what your app exposes from its root item, such as properties and aliases.
 
 The state lives in memory. It goes away when you close the preview.

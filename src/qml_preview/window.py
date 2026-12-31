@@ -1,16 +1,12 @@
-"""The window that stays while the versions of an app come and go."""
+"""Run an app in a window that stays while its versions come and go."""
 import json
 import sys
-from filecmp import cmp
 from functools import cache
-from hashlib import sha256
 from pathlib import Path
-from shutil import copyfile
-from time import perf_counter, strftime
 
 from . import qt, stand_ins_folder
-from .live import Live
-from .problem import Broken, describe
+from .preview import Preview
+from .problem import Broken
 from .qt import QtCore, QtGui, QtQml, QtQuick, delete, evaluate, qml_folder
 from .store import Store
 
@@ -55,14 +51,24 @@ class Pictures(QtQuick.QQuickImageProvider):
         return (self.last, self.last.size()) if qt.version == 5 else self.last
 
 
+def take_off_screen(window):
+    window.setFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput)
+    window.setPosition(-30000, -30000)
+
+
+def focus(window):
+    """A window without the focus of the desktop gives none to its page."""
+    if not window.activeFocusItem():
+        QtCore.QCoreApplication.sendEvent(window, QtGui.QFocusEvent(QtCore.QEvent.FocusIn))
+
+
 def create_window(is_hidden):
     window = QtQuick.QQuickWindow()
     window.setColor(QtGui.QColor("black"))
     if is_hidden:
-        window.setFlags(QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput)
-        window.setGeometry(-30000, -30000, 1280, 720)
-        # A window without the focus of the desktop gives none to its page.
-        window.contentItem().forceActiveFocus()
+        window.resize(1280, 720)
+        take_off_screen(window)
+        focus(window)
         return window
     room = (QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or QtGui.QGuiApplication.primaryScreen()).availableGeometry()
     width = min(1280, room.width() - 40, (room.height() - 80) * 16 // 9)
@@ -73,90 +79,105 @@ def create_window(is_hidden):
     return window
 
 
-def put_back(before):
-    for file, data in before.items():
-        if data is None:
-            file.unlink(missing_ok=True)
-        else:
-            file.write_bytes(data)
+def list_visible(item):
+    if item.isVisible() and item.opacity() > 0:
+        yield item
+        for child in item.childItems():
+            yield from list_visible(child)
 
 
-def write_version(files, folder):
-    """Write only what is different, and give what was there before. Qt reads unchanged files from its cache."""
-    before = {}
-    try:
-        for name, source in files.items():
-            file = folder / name
-            is_there = file.is_file()
-            if is_there and cmp(source, file, shallow=False):
-                continue
-            data = file.read_bytes() if is_there else None
-            file.parent.mkdir(parents=True, exist_ok=True)
-            before[file] = data
-            copyfile(source, file)
-        for file in [*folder.rglob("*")]:
-            if file.is_file() and file.relative_to(folder).as_posix() not in files:
-                data = file.read_bytes()
-                file.unlink()
-                before[file] = data
-    except OSError as error:
-        put_back(before)
-        raise Broken(describe(str(error))) from None
-    return before
+def read_texts(window):
+    return [text for item in list_visible(window.contentItem()) if isinstance(text := item.property("text"), str) and text]
 
 
-class Preview(QtCore.QObject):
-    """A new version opens on the page of the last one, and only when all its files are correct."""
+class Cover:
+    """What lies over the app: its last picture, and the error card."""
 
+    def __init__(self, window):
+        self.pictures, self.engine = Pictures(), QtQml.QQmlEngine()
+        self.engine.addImageProvider("last", self.pictures)
+        # PySide6 deletes an item together with the component that made it.
+        cover = QtQml.QQmlComponent(self.engine, QtCore.QUrl.fromLocalFile(str(Path(__file__).with_name("Cover.qml"))), self.engine)
+        self.item = cover.create()
+        self.item.setParentItem(window.contentItem())
+
+    def close(self):
+        delete(self.item)
+        delete(self.engine)
+
+
+class WindowPreview(Preview):
     def __init__(self, config, data, is_hidden=False):
-        super().__init__()
-        self.config, self.folder = config, data / sha256(str(config.file).encode()).hexdigest()[:12]
-        self.window, self.engine, self.page, self.keeper, self.problem = create_window(is_hidden), None, None, None, None
-        self.files, self.opened_keeper, self.state, self.holds = {}, b"", "", 0
+        super().__init__(config, data)
+        self.is_hidden, self.holds, self.own_size = is_hidden, 0, None
+        self.engine = self.page = self.keeper = None
+        # The window on the screen: ours, or the root object of the app.
+        self.window = self.frame = create_window(is_hidden)
         self.limit = QtCore.QTimer(self, singleShot=True, interval=RESTORE_LIMIT, timeout=self.uncover)
         self.store = Store(data / "saved.bin", self)
         self.values = {"previewStore": self.store}
-        self.import_folders = [qml_folder, stand_ins_folder]
+        self.import_folders = [qml_folder, stand_ins_folder, *config.imports]
         if config.has_video and config.qt == 5 and sys.platform == "win32":
             from .video import Video
             video = self.values["previewVideo"] = Video(data / "imports", self)
             self.import_folders += video.import_folders
-
-        self.pictures, self.cover_engine = Pictures(), QtQml.QQmlEngine()
-        self.cover_engine.addImageProvider("last", self.pictures)
-        # PySide6 deletes an item together with the component that made it.
-        cover = QtQml.QQmlComponent(self.cover_engine, QtCore.QUrl.fromLocalFile(str(Path(__file__).with_name("Cover.qml"))), self.cover_engine)
-        self.cover = cover.create()
-        self.cover.setParentItem(self.window.contentItem())
-
+        self.cover_parts = Cover(self.window)
+        self.cover = self.cover_parts.item
         self.remote = Remote(self)
         QtCore.QCoreApplication.instance().installEventFilter(self.remote)
-        self.live = Live(config, self)
-        self.live.started.connect(self.show_update)
-        self.live.prepared.connect(self.take)
 
     def start(self):
-        """Open the version of the last time at once, and prepare the one of now."""
-        self.show_state()
-        if (self.folder / self.config.entry).is_file():
-            try:
-                self.load()
-            except Broken:
-                # The version of now follows, and its own errors get a card.
-                pass
+        super().start()
         self.window.show()
-        self.live.start()
 
-    def show_state(self, state=""):
-        self.window.setTitle(self.config.name + state + KEYS)
+    def move_to(self, window):
+        """Go on in another window, at the same place of the screen."""
+        old, self.window = self.window, window
+        size = window.size()
+        # A size that changed in the code wins over the one that a person gave the window.
+        if window is self.frame or size == self.own_size:
+            size = old.size()
+        window.resize(size)
+        window.setPosition(old.position())
+        if window is not self.frame and self.is_hidden:
+            take_off_screen(window)
+        self.cover.setParentItem(window.contentItem())
+        if old.isVisible():
+            window.setVisibility(old.visibility())
+            old.hide()
+        if self.is_hidden:
+            # The system first tells about the new window, in an event.
+            QtCore.QTimer.singleShot(0, lambda: self.is_open() and focus(self.window))
 
-    def show_update(self):
-        if self.is_open():
-            self.show_state("  ·  Updating…")
+    def set_title(self, text):
+        self.window.setTitle(text + KEYS)
 
-    def is_open(self):
-        # The last signals of the live thread can still be on their way when the preview closes.
-        return not self.live.stop.is_set()
+    def show_card(self, problem):
+        self.cover.setProperty("problem", problem)
+
+    def is_loaded(self):
+        return bool(self.page)
+
+    def evaluate(self, words):
+        return evaluate(self.page, words)
+
+    def read_texts(self):
+        return read_texts(self.window)
+
+    def press(self, key):
+        # A new window gets its focus in an event.
+        QtCore.QCoreApplication.processEvents()
+        qt.QtTest.QTest.keyClick(self.window, key)
+
+    def is_covered(self):
+        return self.cover.property("hasPicture")
+
+    def take_picture(self, file):
+        """Ask for a picture of the app, and give a function that tells when it is in `file`."""
+        # The offscreen platform of Qt gives no picture of a window, only of an item.
+        picture, done = self.window.contentItem().grabToImage(), []
+        picture.ready.connect(lambda: done.append(picture.image().save(file)))
+        return lambda: any(done)
 
     def compile(self):
         """Read all the screens, also those that open later."""
@@ -176,7 +197,7 @@ class Preview(QtCore.QObject):
         # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
         entry = parts.get(str(self.folder / self.config.entry))
         if not entry:
-            raise Broken(describe(f"The app has no {self.config.entry}, which is the `entry` of preview.json."))
+            raise Broken(self.find_missing_entry())
         page = entry.beginCreate(engine.rootContext())
         if not page:
             raise Broken(self.find_place(entry.errors()))
@@ -186,13 +207,8 @@ class Preview(QtCore.QObject):
         # The last error is the cause. Those before it tell which files wait for that one.
         error = errors[-1]
         path = Path(error.url().toLocalFile())
-        if path.is_relative_to(self.folder):
-            name = path.relative_to(self.folder)
-            # A person changes the source of a file, not what a build made from it.
-            places = [folder.source / name.relative_to(folder.target) for folder in self.config.folders
-                      if name.is_relative_to(folder.target)]
-            path = next((place for place in reversed(places) if place.is_file()), self.files.get(name.as_posix(), path))
-        return describe(error.description(), path, error.line(), error.column())
+        name = path.relative_to(self.folder) if path.is_relative_to(self.folder) else path
+        return self.find_problem(name, error.description(), error.line(), error.column())
 
     def load(self):
         engine, entry, page, part = self.compile()
@@ -200,27 +216,34 @@ class Preview(QtCore.QObject):
         self.state = self.state or self.ask_keeper("read()") or ""
         picture = self.window.grabWindow() if self.page and self.window.isExposed() else QtGui.QImage()
         if not picture.isNull():
-            self.pictures.last = picture
+            self.cover_parts.pictures.last = picture
             self.holds += 1
             self.cover.setProperty("held", self.holds)
+        if self.window is not self.frame:
+            self.move_to(self.frame)
         self.close_page()
         # Qt keeps the pictures of the old version for some seconds, under the same addresses.
         self.window.releaseResources()
         self.engine, self.page, self.opened_keeper = engine, page, self.read_keeper()
-        page.setParentItem(self.window.contentItem())
+        is_window = isinstance(page, QtQuick.QQuickWindow)
+        if is_window:
+            page.setVisible(False)
+        else:
+            page.setParentItem(self.window.contentItem())
         entry.completeCreate()
+        if is_window:
+            size = page.size()
+            self.move_to(page)
+            self.own_size = size
         if part:
             self.keeper = part.createWithInitialProperties({"app": page})
-            self.keeper.setParentItem(page)
+            self.keeper.setParentItem(page.contentItem() if is_window else page)
         if not self.keeper or not self.state:
             self.uncover()
             return
         self.keeper.restored.connect(self.uncover)
         self.limit.start()
         self.ask_keeper(f"restore({json.dumps(self.state)})")
-
-    def read_keeper(self):
-        return self.config.keeper.read_bytes() if self.config.keeper else b""
 
     def ask_keeper(self, words):
         if not self.keeper:
@@ -244,42 +267,14 @@ class Preview(QtCore.QObject):
                 delete(part)
         self.keeper = self.page = self.engine = None
 
-    def take(self, prepared):
-        """Open the version that the live thread prepared, or show its problem."""
-        if not self.is_open():
-            return
-        start = perf_counter()
-        try:
-            if isinstance(prepared, Broken):
-                raise prepared
-            self.files = prepared
-            before = write_version(prepared, self.folder)
-            if before or not self.page or self.read_keeper() != self.opened_keeper:
-                try:
-                    self.load()
-                except Broken:
-                    put_back(before)
-                    raise
-                print(f"{strftime('%H:%M:%S')} updated in {(perf_counter() - start) * 1000:.0f} ms", flush=True)
-            self.show_problem(None)
-        except Broken as broken:
-            self.show_problem(broken.problem)
-
-    def show_problem(self, problem):
-        self.problem = problem
-        self.cover.setProperty("problem", problem)
-        self.show_state("  ·  Update failed" if problem else "")
-        if problem:
-            print(f"{strftime('%H:%M:%S')} update failed\n{problem['place']}\n{problem['message']}", file=sys.stderr, flush=True)
-
     def close(self):
         self.live.close()
         self.limit.stop()
         self.store.write()
         QtCore.QCoreApplication.instance().removeEventFilter(self.remote)
+        self.cover_parts.close()
         self.close_page()
-        for part in (self.cover, self.cover_engine, self.window):
-            delete(part)
+        delete(self.frame)
 
 
 @cache
@@ -300,3 +295,10 @@ def create_app(config, organization="qml-preview"):
 
 def find_data_folder():
     return Path(QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.AppLocalDataLocation))
+
+
+def make_preview(config, data, is_hidden=False):
+    if config.program:
+        from .program import ProgramPreview
+        return ProgramPreview(config, data, is_hidden)
+    return WindowPreview(config, data, is_hidden)

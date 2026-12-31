@@ -1,0 +1,9 @@
+{
+	"name": "Tasks",
+	"icon": "icon.png",
+	"entry": "Main.qml",
+	"qt": 6,
+	"folders": ["qml"],
+	"program": ["build/tasks"],
+	"keeper": "preview/State.qml"
+}

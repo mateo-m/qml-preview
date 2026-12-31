@@ -25,6 +25,8 @@ One file describes one app. All the paths start at the folder of the file, excep
 | `icon` | path, required | The picture of the window and of the shortcut. |
 | `entry` | path inside the app, required | The QML file to open. Its capitals must be exact. |
 | `qt` | `5` or `6` | The version of Qt. The default is `5`, which is Qt 5.15. See [Qt versions](qt-versions.md). |
+| `imports` | list of folders | Where the app finds more QML modules, also those with a C++ plugin. See [apps with C++ types](cpp-apps.md). |
+| `program` | list of words | The program of an app that registers its own C++ types, and its arguments. See [apps with C++ types](cpp-apps.md). |
 | `folders` | list | The folders that make the app. Required without `build`. |
 | `build` | object | The command that makes the other files. See [the build command](build-command.md). |
 | `keeper` | path | The QML file that keeps your place. See [keep your place](keep-your-place.md). |

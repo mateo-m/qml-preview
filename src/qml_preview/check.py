@@ -16,20 +16,18 @@ from . import qt
 from .config import read_config
 
 
-def list_visible(item):
-    if item.isVisible() and item.opacity() > 0:
-        yield item
-        for child in item.childItems():
-            yield from list_visible(child)
-
-
 class Check:
     def __init__(self, preview):
-        self.preview, self.window = preview, preview.window
+        self.preview = preview
+
+    @property
+    def window(self):
+        """The window on the screen."""
+        return self.preview.window
 
     @property
     def page(self):
-        """The root item of the open version. A reload gives a new one."""
+        """The root item of the open version. A reload gives a new one. With `program`, it is a number."""
         return self.preview.page
 
     @property
@@ -38,18 +36,18 @@ class Check:
         return self.preview.problem
 
     def read_texts(self):
-        return [text for item in list_visible(self.window.contentItem()) if isinstance(text := item.property("text"), str) and text]
+        return self.preview.read_texts()
 
     def sees(self, text):
         return text in self.read_texts()
 
     def evaluate(self, words):
         """The value of a QML expression in the scope of the page."""
-        return qt.evaluate(self.page, words)
+        return self.preview.evaluate(words)
 
     def press(self, *keys):
         for key in keys:
-            qt.QtTest.QTest.keyClick(self.window, key)
+            self.preview.press(key)
 
     def wait_until(self, condition, label, seconds=35):
         # The pages of an app have no shared signal that tells that they are ready.
@@ -66,13 +64,8 @@ class Check:
         self.wait_until(lambda: self.sees(text), f"No text {text!r}", seconds)
 
     def take_picture(self, file):
-        self.wait_until(lambda: not self.preview.cover.property("hasPicture"), "The last version is still on the screen", 15)
-        # The offscreen platform of Qt gives no picture of a window, only of an item.
-        picture, pictures = self.window.contentItem().grabToImage(), []
-        picture.ready.connect(lambda: pictures.append(picture.image()))
-        self.wait_until(lambda: pictures, "No picture of the window", 10)
-        if not pictures[0].save(str(file)):
-            raise OSError(f"Could not write {file}")
+        self.wait_until(lambda: not self.preview.is_covered(), "The last version is still on the screen", 15)
+        self.wait_until(self.preview.take_picture(str(file)), f"Could not write {file}", 10)
 
 
 @contextmanager
@@ -84,9 +77,9 @@ def open_hidden(app, data=None):
     with TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         config = read_config(app)
         qt.choose(config.qt)
-        from .window import Preview, create_app
+        from .window import create_app, make_preview
         create_app(config, "qml-preview-checks")
-        preview = Preview(config, Path(data or temporary), is_hidden=True)
+        preview = make_preview(config, Path(data or temporary), is_hidden=True)
         preview.start()
         try:
             check = Check(preview)

@@ -2,7 +2,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from shutil import copytree
+from shutil import copytree, ignore_patterns
 
 os.environ |= {"QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
 
@@ -15,6 +15,7 @@ EXAMPLE = Path(__file__).parents[1] / "example"
 
 def pytest_addoption(parser):
     parser.addoption("--qt", type=int, choices=(5, 6), default=5, help="the Qt that the tests use")
+    parser.addoption("--program", help="the built program of example/tasks, for the same version of Qt")
 
 
 def pytest_configure(config):
@@ -25,9 +26,9 @@ def pytest_configure(config):
 class App:
     """A copy of the example that a test can change."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, example):
         self.folder = folder
-        copytree(EXAMPLE, folder)
+        copytree(example, folder, ignore=ignore_patterns("tasks", "build"))
         self.configure(qt=qt.version)
 
     def write(self, name, text):
@@ -52,4 +53,4 @@ class App:
 
 @pytest.fixture
 def app(tmp_path):
-    return App(tmp_path / "counter")
+    return App(tmp_path / "counter", EXAMPLE)

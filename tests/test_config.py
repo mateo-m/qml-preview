@@ -9,6 +9,9 @@ from qml_preview.config import ConfigError, read_config
 
 def test_reads_every_field(app):
     app.write("src/a.txt", "")
+    app.configure(imports=["src"], program=["build/clock", "--demo"])
+    assert read_config(app.folder).imports == ((app.folder / "src").resolve(),)
+    assert read_config(app.folder).program == ("build/clock", "--demo")
     app.configure(folders=["app", {"from": "src", "to": "texts/all"}], video=True,
                   build={"command": ["bun", "build.ts"], "watch": ["src"], "restart": ["src/a.txt"]})
     config = read_config(app.folder)
@@ -44,6 +47,9 @@ def test_reads_every_field(app):
     ({"keeper": "app/Title.qml"}, "keeper must be outside"),
     ({"qt": 4}, "qt must be 5 or 6, not 4"),
     ({"qt": "6"}, 'qt must be 5 or 6, not "6"'),
+    ({"imports": ["app/main.qml"]}, "imports[0] must point to a folder"),
+    ({"program": "build/clock"}, 'program must be a list of words, not "build/clock"'),
+    ({"program": []}, "program must be a list of words, not []"),
     ({"video": "yes"}, 'video must be true or false, not "yes"'),
     ({"watch": ["src"]}, "watch is not a known field"),
 ])
