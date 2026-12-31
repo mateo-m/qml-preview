@@ -47,6 +47,8 @@ class Builder:
         """Build once, and give the folder that holds the result."""
         if not self.process or self.process.poll() is not None:
             self.start()
+        else:
+            self.words.clear()
         process = self.process
         # A command that stopped gives no answer below, and that says more than this error.
         with suppress(OSError, ValueError):

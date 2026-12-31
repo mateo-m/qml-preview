@@ -136,7 +136,7 @@ class Preview(QObject):
         self.remote = Remote(self)
         QCoreApplication.instance().installEventFilter(self.remote)
         self.live = Live(config, self)
-        self.live.started.connect(lambda: self.show_state("  ·  Updating…"))
+        self.live.started.connect(self.show_update)
         self.live.prepared.connect(self.take)
 
     def start(self):
@@ -153,6 +153,14 @@ class Preview(QObject):
 
     def show_state(self, state=""):
         self.window.setTitle(self.config.name + state + KEYS)
+
+    def show_update(self):
+        if self.is_open():
+            self.show_state("  ·  Updating…")
+
+    def is_open(self):
+        # The last signals of the live thread can still be on their way when the preview closes.
+        return not self.live.stop.is_set()
 
     def compile(self):
         """Read all the screens, also those that open later."""
@@ -242,6 +250,8 @@ class Preview(QObject):
 
     def take(self, prepared):
         """Open the version that the live thread prepared, or show its problem."""
+        if not self.is_open():
+            return
         start = perf_counter()
         try:
             if isinstance(prepared, Broken):
@@ -268,6 +278,7 @@ class Preview(QObject):
 
     def close(self):
         self.live.close()
+        self.limit.stop()
         self.store.write()
         QCoreApplication.instance().removeEventFilter(self.remote)
         self.close_page()

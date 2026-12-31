@@ -1,11 +1,11 @@
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QCoreApplication, Qt
 from PyQt5.QtTest import QSignalSpy
 
 from freebox_preview.check import open_hidden
 
 # Counts its builds, and puts the words of `src/words.txt` in a QML file of the app.
 BUILD = """
-import json, pathlib, sys
+import json, pathlib, sys, time
 builds = 0
 for _ in sys.stdin:
     builds += 1
@@ -16,7 +16,13 @@ for _ in sys.stdin:
     if words == "stop":
         print("No words left", file=sys.stderr)
         sys.exit(4)
+    if words == "stop without a word":
+        sys.exit(5)
+    if words == "slow":
+        (out / "slow").touch()
+        time.sleep(30)
     if words.startswith("bad"):
+        print("Bad words", file=sys.stderr)
         answer = {"ok": False, "problem": {"message": "These words are bad", "file": "src/words.txt", "line": 1, "column": 5}}
     elif words == "plain":
         answer = {"ok": False, "problem": {"message": "No place"}}
@@ -92,6 +98,24 @@ def test_a_command_that_stops_shows_its_last_words_and_starts_again(app):
         assert "No words left" in wait_for_message(check, "stopped with code 4")["message"]
         app.write("src/words.txt", "hi")
         check.wait_for_text("hi, build 1")
+
+
+def test_a_command_that_stops_does_not_show_the_words_of_an_older_build(app):
+    prepare(app)
+    with open_hidden(app.folder) as check:
+        app.write("src/words.txt", "bad words")
+        wait_for_message(check, "These words are bad")
+        app.write("src/words.txt", "stop without a word")
+        assert wait_for_message(check, "stopped with")["message"] == "The build command stopped with code 5."
+
+
+def test_a_preview_that_closes_during_a_build_shows_no_problem(app, capfd):
+    prepare(app)
+    with open_hidden(app.folder) as check:
+        app.write("src/words.txt", "slow")
+        check.wait_until((app.folder / "out/slow").exists, "No build")
+    QCoreApplication.processEvents()
+    assert "update failed" not in capfd.readouterr().err
 
 
 def test_answers_without_a_place_or_a_folder(app):
