@@ -72,6 +72,8 @@ jobs:
     timeout-minutes: 5
     env:
       QT_QPA_PLATFORM: offscreen
+      # The runners have no OpenGL.
+      QT_QUICK_BACKEND: software
     steps:
       - uses: actions/checkout@v7
       - name: Install the Qt 5.15 test tools
