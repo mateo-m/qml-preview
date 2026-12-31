@@ -1,0 +1,29 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+      - name: Check that the tag is the package version
+        run: test -f "freebox-preview-${GITHUB_REF_NAME#v}.tgz"
+      - run: gh release create "$GITHUB_REF_NAME" build/*.whl ./*.tgz --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

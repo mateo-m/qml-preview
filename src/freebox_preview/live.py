@@ -1,0 +1,93 @@
+"""Follow the source files of an app, and tell where each file of its next version is."""
+from pathlib import Path
+from threading import Event, Thread
+
+from PyQt5.QtCore import QObject, pyqtSignal
+from watchfiles import DefaultFilter, watch
+
+from .build import Builder
+from .problem import Broken, describe
+
+
+class Sources(DefaultFilter):
+    ignore_dirs = (*DefaultFilter.ignore_dirs, "dist")
+
+
+def list_files(folder, target="."):
+    """The files of a folder, by their path in the app."""
+    return {(Path(target) / path.relative_to(folder)).as_posix(): path
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+class Live(QObject):
+    started = pyqtSignal()
+    # The files of a new version, or the `Broken` that stopped it.
+    prepared = pyqtSignal(object)
+
+    def __init__(self, config, parent):
+        super().__init__(parent)
+        self.config, self.stop, self.built = config, Event(), None
+        self.keep = Sources()
+        build = config.build
+        self.restarts = build.restart if build else ()
+        self.inputs = (*build.watch, *self.restarts) if build else ()
+        self.sources = (*(folder.source for folder in config.folders), *self.inputs)
+        self.builder = Builder(build.command, config.file.parent) if build else None
+        self.thread = Thread(target=self.follow, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        if self.builder:
+            self.builder.close()
+        self.thread.join()
+
+    def is_source(self, change, path):
+        path = Path(path)
+        if path == self.config.keeper:
+            return True
+        # A build that writes inside a watched folder must not start the next one.
+        if ".test." in path.name or (self.built and path.is_relative_to(self.built)):
+            return False
+        # Only the names below a watched folder count. The app itself can be inside a folder named `dist`.
+        return any(path.is_relative_to(top) and self.keep(change, str(path.relative_to(top))) for top in self.sources)
+
+    def follow(self):
+        # An editor can replace a file on save, and then only its folder still tells about it.
+        tops = {top if top.is_dir() else top.parent for top in (*self.sources, self.config.keeper) if top}
+        is_first = True
+        # The first empty answer tells that the watcher runs, thus no save gets lost during the first update.
+        # `watchfiles` looks at `stop` only when it wakes, thus a longer wait would also hold `close`.
+        for changes in watch(*tops, watch_filter=self.is_source, stop_event=self.stop, rust_timeout=100, yield_on_timeout=True):
+            if is_first or changes:
+                is_first = False
+                self.update([Path(path) for _, path in changes])
+        # `close` can come just before a build starts the command.
+        if self.builder:
+            self.builder.close()
+
+    def update(self, paths):
+        self.started.emit()
+        try:
+            self.prepared.emit(self.prepare(paths))
+        except Broken as broken:
+            self.prepared.emit(broken)
+        except OSError as error:
+            self.prepared.emit(Broken(describe(str(error))))
+
+    def prepare(self, paths):
+        def touches(tops):
+            return any(path.is_relative_to(top) for path in paths for top in tops)
+
+        # Without a result, the last build failed. A good screen must not hide that error.
+        if self.builder and (not self.built or touches(self.inputs)):
+            self.built = None
+            if touches(self.restarts):
+                self.builder.close()
+            self.built = self.builder.build()
+        files = {}
+        for folder in self.config.folders:
+            files |= list_files(folder.source, folder.target)
+        return files | (list_files(self.built) if self.built else {})

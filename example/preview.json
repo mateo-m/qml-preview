@@ -1,0 +1,7 @@
+{
+	"name": "Counter",
+	"icon": "app/icon.png",
+	"entry": "main.qml",
+	"folders": ["app"],
+	"keeper": "preview/State.qml"
+}

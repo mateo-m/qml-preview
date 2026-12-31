@@ -1,0 +1,183 @@
+import os
+import sys
+
+import pytest
+from PyQt5.QtCore import Qt
+
+from freebox_preview.check import open_hidden
+
+UP, DOWN, MENU, OK = Qt.Key_Up, Qt.Key_Down, Qt.Key_F2, Qt.Key_Return
+
+
+def wait_for_card(check):
+    check.wait_for_text("Update failed")
+    return check.problem
+
+
+def test_opens_the_app_and_gives_it_the_keys_of_the_remote(app):
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["Home", "Count 0", "Best 0"]
+        check.press(UP, UP, DOWN, MENU)
+        assert check.read_texts() == ["About", "Count 1", "Best 0"]
+
+
+def test_a_save_reloads_the_app_and_keeps_the_place(app):
+    with open_hidden(app.folder) as check:
+        check.press(UP, UP, MENU)
+        place = check.window.geometry()
+        app.change("app/main.qml", '"Count "', '"Total "')
+        check.wait_for_text("Total 2")
+        assert check.sees("About")
+        assert check.window.geometry() == place
+
+
+def test_two_saves_in_a_row_keep_the_place(app):
+    app.change("preview/State.qml", "keeper.restored();", "app.wait(keeper.restored);")
+    app.change("app/main.qml", "    Settings {", "    function wait(next) { late.next = next; late.start(); }\n    Timer { id: late; property var next; interval: 800; onTriggered: late.next() }\n    Settings {")
+    app.change("preview/State.qml", "app.count = state.count;", "Qt.callLater(function () { app.count = state.count; });")
+    with open_hidden(app.folder) as check:
+        check.press(UP, UP)
+        app.change("app/main.qml", '"Count "', '"Total "')
+        check.wait_until(lambda: any(text.startswith("Total") for text in check.read_texts()), "No first reload")
+        app.change("app/main.qml", '"Total "', '"Sum "')
+        check.wait_for_text("Sum 2")
+
+
+def test_a_broken_save_keeps_the_open_version_and_shows_the_place_of_the_error(app):
+    with open_hidden(app.folder) as check:
+        check.press(UP)
+        page = check.page
+        good = (app.folder / "app/Title.qml").read_text()
+        app.write("app/Title.qml", good.replace("48", "48 48"))
+        problem = wait_for_card(check)
+        assert problem["place"].startswith(f"{(app.folder / 'app/Title.qml').as_posix()}:5:")
+        assert [line for line in problem["code"] if line["isWrong"]] == [
+            {"line": 5, "text": "    font.pixelSize: 48 48", "isWrong": True}]
+        assert check.page is page
+        assert check.sees("Count 1")
+        assert "Update failed" in check.window.title()
+
+        app.write("app/Title.qml", good)
+        check.wait_until(lambda: not check.problem, "The card stays")
+        assert not check.sees("Update failed")
+        assert check.sees("Count 1")
+
+
+def test_an_error_in_a_file_that_no_page_uses_yet_also_shows(app):
+    with open_hidden(app.folder) as check:
+        app.write("app/Later.qml", "import QtQuick 2.15\n\nItem { nothing: 1 }\n")
+        assert "Later.qml:3" in wait_for_card(check)["place"]
+
+
+def test_escape_hides_the_card_before_it_reaches_the_app(app):
+    with open_hidden(app.folder) as check:
+        app.write("app/Title.qml", "Text {")
+        wait_for_card(check)
+        check.press(Qt.Key_Escape)
+        assert not check.sees("Update failed")
+        assert check.sees("Home")
+
+
+def test_new_and_deleted_files(app):
+    with open_hidden(app.folder) as check:
+        app.write("app/Extra.qml", 'Title { text: "Extra" }\n')
+        app.change("app/main.qml", "            Title { text: app.page }", "            Extra {}\n            Title { text: app.page }")
+        check.wait_for_text("Extra")
+        (app.folder / "app/Extra.qml").unlink()
+        assert "Extra is not a type" in wait_for_card(check)["message"]
+        app.change("app/main.qml", "            Extra {}\n", "")
+        check.wait_until(lambda: not check.problem and not check.sees("Extra"), "The deleted part stays")
+
+
+def test_a_changed_picture_replaces_the_old_one(app):
+    picture = app.folder / "app/dot.png"
+    make_dot(picture, "#ff0000")
+    app.change("app/main.qml", "    FocusScope {", '    Image { id: dot; source: "dot.png" }\n    FocusScope {')
+    with open_hidden(app.folder) as check:
+        assert read_corner(check) == "#ff0000"
+        page = check.page
+        make_dot(picture, "#0000ff")
+        check.wait_until(lambda: check.page is not page, "No reload")
+        assert read_corner(check) == "#0000ff"
+
+
+def make_dot(file, color):
+    from PyQt5.QtGui import QColor, QImage
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(QColor(color))
+    image.save(str(file))
+
+
+def read_corner(check):
+    from PyQt5.QtGui import QImage
+    file = check.preview.folder / "corner.jpg.png"
+    check.take_picture(file)
+    color = QImage(str(file)).pixelColor(3, 3).name()
+    file.unlink()
+    return color
+
+
+def test_settings_come_back_after_a_reload_and_after_a_restart(app, tmp_path):
+    data = tmp_path / "data"
+    with open_hidden(app.folder, data) as check:
+        check.press(UP, UP, UP, OK)
+        assert check.sees("Best 3")
+        app.change("app/main.qml", '"Best "', '"Record "')
+        check.wait_for_text("Record 3")
+    with open_hidden(app.folder, data) as check:
+        check.wait_for_text("Record 3")
+        assert check.sees("Count 0")
+    if sys.platform == "win32":
+        assert b"best" not in (data / "saved.bin").read_bytes()
+    else:
+        assert os.stat(data / "saved.bin").st_mode & 0o777 == 0o600
+
+
+def test_a_start_with_a_broken_file_opens_the_last_good_version(app, tmp_path):
+    data = tmp_path / "data"
+    with open_hidden(app.folder, data):
+        pass
+    app.write("app/Title.qml", "Text {")
+    with open_hidden(app.folder, data) as check:
+        assert "Title.qml:1" in wait_for_card(check)["place"]
+        assert check.sees("Home")
+
+
+def test_a_folder_can_have_another_place_in_the_app(app):
+    app.write("packages/buttons/qml/qmldir", "Button 1.0 Button.qml\n")
+    app.write("packages/buttons/qml/Button.qml", 'import QtQuick 2.15\nText { text: "Button" }\n')
+    app.configure(folders=["app", {"from": "packages/buttons/qml", "to": "buttons"}])
+    app.change("app/main.qml", "import fbx.application 1.0", 'import fbx.application 1.0\nimport "buttons"')
+    app.change("app/main.qml", "            Title { text: app.page }", "            Button {}\n            Title { text: app.page }")
+    with open_hidden(app.folder) as check:
+        check.wait_for_text("Button")
+        app.write("packages/buttons/qml/Button.qml", "import QtQuick 2.15\nText { tex: 1 }\n")
+        assert "packages/buttons/qml/Button.qml:2" in wait_for_card(check)["place"]
+
+
+@pytest.mark.parametrize("state", [
+    "function read() { return '1'; } function restore() { throw Error('no'); }",
+    "function read() { throw Error('no'); } function restore() {}",
+])
+def test_a_state_keeper_that_fails_does_not_hide_the_app(app, state):
+    app.write("preview/State.qml", "import QtQuick 2.15\nItem { property var app; signal restored(); %s }\n" % state)
+    with open_hidden(app.folder) as check:
+        app.change("app/main.qml", '"Count "', '"Total "')
+        check.wait_for_text("Total 0")
+        check.wait_until(lambda: not check.preview.state, "The last picture stays over the app")
+
+
+def test_a_change_of_the_state_keeper_is_followed(app):
+    with open_hidden(app.folder) as check:
+        page = check.page
+        app.change("preview/State.qml", "app.count = state.count;", "app.count = state.count + 10;")
+        check.wait_until(lambda: check.page is not page, "No reload")
+        assert check.sees("Count 10")
+        app.write("preview/State.qml", "Item {")
+        assert "preview/State.qml:1" in wait_for_card(check)["place"]
+
+
+def test_a_missing_entry_is_named(app):
+    app.configure(entry="Main.qml")
+    with open_hidden(app.folder) as check:
+        assert "Main.qml" in wait_for_card(check)["message"]

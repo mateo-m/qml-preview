@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": "npm", "outDir": "dist", "declaration": true },
+  "include": ["npm"]
+}

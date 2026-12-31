@@ -1,0 +1,64 @@
+import os
+import sys
+from argparse import ArgumentParser
+from importlib.metadata import version
+
+from .config import ConfigError, read_config
+
+# Python draws the frames of Qt on the same thread, thus the picture of a page is there when a new version asks for it.
+os.environ.setdefault("QSG_RENDER_LOOP", "basic")
+os.environ.setdefault("QT_MULTIMEDIA_PREFERRED_PLUGINS", "windowsmediafoundation")
+
+
+def open_preview(config):
+    from .window import Preview, create_app, find_data_folder
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("freebox-preview." + config.name.replace(" ", "-"))
+    app = create_app(config)
+    preview = Preview(config, find_data_folder())
+    preview.start()
+    code = app.exec_()
+    preview.close()
+    return code
+
+
+def install_shortcuts(config, folder):
+    from .install import install
+    for link in install(config, folder):
+        print(link)
+    return 0
+
+
+def show_error(error):
+    # A shortcut opens the preview without a console.
+    if sys.stderr is None:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, str(error), "Freebox preview", 16)
+    else:
+        print(error, file=sys.stderr)
+
+
+def main():
+    words = sys.argv[1:]
+    is_install = words[:1] == ["install"]
+    parser = ArgumentParser(
+        prog="freebox-preview install" if is_install else "freebox-preview",
+        description="Make shortcuts for the preview of an app." if is_install else
+        "Open the live preview of a FreeboxOS app. `freebox-preview install <app>` makes shortcuts for it.")
+    parser.add_argument("app", help="a preview.json, or the folder that contains it")
+    if is_install:
+        parser.add_argument("--to", metavar="FOLDER", help="write the shortcut there, not on the desktop and in the Start menu")
+    else:
+        parser.add_argument("--version", action="version", version=version("freebox-preview"))
+    asked = parser.parse_args(words[1:] if is_install else words)
+    try:
+        config = read_config(asked.app)
+        return install_shortcuts(config, asked.to) if is_install else open_preview(config)
+    except ConfigError as error:
+        show_error(error)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
