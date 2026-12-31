@@ -3,7 +3,8 @@ name = "freebox-preview"
 version = "0.1.0"
 description = "Live preview of FreeboxOS QML apps on a computer"
 readme = "README.md"
-requires-python = ">=3.12"
+# PyQt5-sip has no ready package for the newest versions, and uv would pick those.
+requires-python = "==3.12.*"
 license = "LicenseRef-UNLICENSED"
 dependencies = [
 	"PyQt5==5.15.11",

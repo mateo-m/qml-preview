@@ -21,7 +21,7 @@ The automatic tests also pass on Ubuntu, without a screen. Nobody has tested the
 2. Install it:
 
 	```sh
-	uv tool install --python 3.12 ./freebox_preview-0.1.0-py3-none-any.whl
+	uv tool install ./freebox_preview-0.1.0-py3-none-any.whl
 	```
 
 3. Make a folder `clock` with a folder `app` inside. Put a PNG image in it as `clock/app/icon.png`.
@@ -122,7 +122,7 @@ On Windows, only your Windows account can decrypt the file. On other systems it 
 Set `"video": true` in `preview.json`, and install the `video` extra:
 
 ```sh
-uv tool install --python 3.12 "freebox-preview[video] @ ./freebox_preview-0.1.0-py3-none-any.whl"
+uv tool install "freebox-preview[video] @ ./freebox_preview-0.1.0-py3-none-any.whl"
 ```
 
 On Windows, `QtMultimedia` then works, also with HLS streams. The Qt packages for Python do not contain one library that it needs. The first start downloads about 140 MB to get that library, and checks its SHA-256 hash.
@@ -150,7 +150,7 @@ with open_hidden("clock") as check:
 Run it with the wheel:
 
 ```sh
-uv run --no-project --python 3.12 --with ./freebox_preview-0.1.0-py3-none-any.whl test_clock.py
+uv run --no-project --with ./freebox_preview-0.1.0-py3-none-any.whl test_clock.py
 ```
 
 `open_hidden(app, data=None)` uses no saved values, unless `data` is a folder that has some. It gives an object with these members:
