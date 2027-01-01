@@ -97,6 +97,23 @@ def find_setters(doc, list_bases):
                 yield from (kind.removesuffix("Animator").lower() for kind in kinds if kind.endswith("Animator"))
 
 
+def is_held(doc, names, list_bases):
+    """Whether a state, a binding or an animation of a file changes an object that it does not name with its id, such as `pane.item` or
+    `row.children[0]`. With a new object in that place, it can still change the old one. `names` has the properties of the app, which can hold any object."""
+    for node in doc.nodes:
+        kinds = {read_type(part) for part in (node, *list_bases(node))}
+        if any(re.search("Anim|Action$|Changes$|^ParentChange$|^Binding$", kind) for kind in kinds):
+            holders = " ".join(node.values[name].text for name in ("parent", "target", "targets") if name in node.values)
+            if any(name not in doc.ids or name in names for name in re.findall(r"[^\s,\[\]]+", holders)):
+                return True
+            # `PropertyChanges { target: card; contentItem.text: "x" }`, and `pane.item.text: "x"` of Qt 6.
+            paths = [*node.values] if kinds & {"PropertyChanges", "Binding"} else []
+            paths += list_text(node, "property", "properties")
+            if any(True for path in paths for _ in list_tails(path.partition(".")[2] if path.partition(".")[0] in doc.ids.keys() - names else path, names)):
+                return True
+    return any({"target", "targets"} & (region.sets | region.gives) for region in list_regions(doc))
+
+
 class Files:
     """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
 
@@ -121,6 +138,9 @@ class Files:
             rest for node in nodes for name in node.values for rest in list_tails(name, declared)}
         # In `property alias title: page.heading.text`, any object can be the `heading`. These have the name after each such value.
         self.deep_aliases = [(node, name, rest) for node in nodes for name in node.aliases for rest in list_tails(read_alias(node, name)[1], declared)]
+        # Whether something can change an object, and keep the old one when a new one takes its place.
+        self.is_held = any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
+            overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
         if "" in self.keys:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
@@ -173,24 +193,25 @@ class Files:
             return False
         return not any(name in part.functions or "alias" not in part.declared.get(name, "alias") for part in (node, *self.list_bases(node)))
 
-    def list_origins(self, node, name, seen):
-        """The same value in the files of its types, also where an alias there stands for it: each object, and the path."""
+    def list_origins(self, node, name, seen, user=None):
+        """The same value in the files of its types, also where an alias there stands for it: each object, the path, and the object that uses this type."""
+        user = user or node
         for part in [node, *self.list_bases(node)]:
             if (part, name) in seen:
                 continue
             seen.add((part, name))
-            yield part, name
+            yield part, name, user
             first, _, rest = name.partition(".")
             if "alias" in part.declared.get(first, ""):
                 target, path = read_alias(part, first)
                 owner = self.docs[self.files[part]].ids.get(target)
                 if not owner:
                     raise Cold(f"more than one object has the id {target}")
-                yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen)
+                yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen, None if part is user else user)
 
-    def list_aliases(self, node, name):
+    def list_aliases(self, node, name, has_users=True):
         """The aliases of a value, in its own file and in those that use its component: each owner, the name, and the path."""
-        for user in [node, *self.list_users(node)]:
+        for user in [node, *(self.list_users(node) if has_users else ())]:
             doc = self.docs[self.files[user]]
             for owner in doc.nodes if user.id else ():
                 for alias, header in owner.declared.items():
@@ -203,25 +224,41 @@ class Files:
             if overlap(name, path):
                 yield owner, alias, alias + name[len(path):]
 
+    def has_other_name(self, node, name):
+        """Whether something also gives the value of an object under another name, which is an alias."""
+        return any(overlap(path, other) for part, path, is_own in self.find_places(node, name) if is_own for owner in (part, *self.list_users(part))
+                   for other in owner.values if owner is not node or not overlap(name, other))
+
     def find_paths(self, node, name):
         """All the names of a value, also those that it has through aliases."""
-        paths, todo, seen = {name}, [(node, name)], set()
+        places = self.find_places(node, name)
+        return {path for _, path, _ in places} | {"font" for part, path, _ in places if "font" in part.declared.get(path, "").split()}
+
+    def find_places(self, node, name):
+        """Each object that has the value, its name there, and whether the value is there only for it. Other objects use the file of a type too."""
+        places, todo, seen = set(), [(node, name)], {(node, name)}
+
+        def add(owner, path, key):
+            if (owner, key) not in seen:
+                seen.add((owner, key))
+                todo.append((owner, path))
+
         while todo:
-            for part, path in self.list_origins(*todo.pop(), set()):
-                paths |= {path, *({"font"} & {*part.declared.get(path, "").split()})}
-                for owner, alias, outer in self.list_aliases(part, path):
-                    if (owner, alias) not in seen:
-                        seen.add((owner, alias))
-                        todo.append((owner, outer))
-        return paths
+            for part, path, user in self.list_origins(*todo.pop(), set()):
+                places.add((part, path, part is user))
+                bases = {*self.list_bases(user)}
+                if part in bases:
+                    add(user, path, path)
+                for owner, alias, outer in self.list_aliases(part, path, part is user):
+                    # An alias of the type is also one of the object. Each one counts once, because `property alias self: box` in `box` has no end.
+                    add(user if owner in bases else owner, outer, (alias,))
+        return places
 
     def refuse_conflict(self, node, name, place, seen=()):
         """A value that something else also sets can now have that other value."""
         users = [*self.list_users(node)]
-        places = [*((user, name) for user in users), *self.list_origins(node, name, set())]
-        for owner, own in places:
-            if any(overlap(own, path) for path in self.setters):
-                raise Cold(f"{name} at {place} also changes in a state, a binding or an animation")
+        origins = [*self.list_origins(node, name, set())]
+        for owner, own in [*((user, name) for user in users), *((part, path) for part, path, _ in origins)]:
             anchors = {path.partition(".")[2] for path in owner.values if path.startswith("anchors.")}
             if any(needed <= anchors for needed in OWNERS.get(own, ())):
                 raise Cold(f"the anchors set {name} at {place}")
@@ -235,3 +272,5 @@ class Files:
             if (owner, alias) in seen:
                 continue
             self.refuse_conflict(owner, path, place, (*seen, (owner, alias)))
+        if not seen and self.has_other_name(node, name):
+            raise Cold(f"{name} at {place} also gets a value through an alias")

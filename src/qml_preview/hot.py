@@ -485,6 +485,8 @@ class Comparison:
         paths = files.find_paths(node, name)
         if is_given(paths, self.bound):
             raise Cold(f"code can give {name} a binding")
+        if any(overlap(path, other) for path in paths for other in files.setters):
+            raise Cold(f"{place} also changes in a state, a binding or an animation")
         self.paths |= paths
         if not is_there and any(overlap(name, other) for base in files.list_bases(node) for other in base.values):
             raise Cold(f"{place} can also have a value in {node.type}")
@@ -501,6 +503,8 @@ class Comparison:
 
     def refuse_running(self, version, node):
         """What code did when its object came, it does again for a new object, and does not take back for one that goes."""
+        if version.files.is_held:
+            raise Cold("a state, a binding or an animation can hold the changed object")
         for part in version.files.walk(node):
             if part in version.traces.owners:
                 raise Cold(f"code of {part.type} in {node.type} of {self.file} runs on its own")

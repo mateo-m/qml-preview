@@ -11,6 +11,7 @@ from qml_preview.check import open_hidden
 from qml_preview.hot import PARTS, Comparison, Version, add_marks, add_script_marks, read_first
 from qml_preview.qt import QtCore, QtQml, QtTest
 from qml_preview.syntax import Unreadable, read_qml, read_script
+from qml_preview.trace import read_escapes
 
 Qt = QtCore.Qt
 
@@ -597,7 +598,7 @@ def test_an_id_in_another_component_hides_no_writer(app, writer, other):
     write_app(app, f"Item {{ property alias label: label.text; Text {{ id: label; text: 'old' }} {writer} {other} }}", {})
     with open_hidden(app.folder) as check:
         assert check.evaluate("children[0].text") == "set"
-        assert save(check, app, "main.qml", "'old'", "'new'") == "opened again: text at main.qml:2 also changes in a state, a binding or an animation"
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
         assert check.evaluate("children[0].text") == "set"
 
 
@@ -934,6 +935,71 @@ def test_a_grouped_value_that_something_else_sets_stays(app, lines):
         before = check.evaluate("seen")
         assert save(check, app, "main.qml", ": 2 }", ": 0.9 }").startswith("opened again: ")
         assert check.evaluate("seen") == before
+
+
+@pytest.mark.parametrize("edit", [("'old'", "'new'"), ("'white'", "'gold'")])
+@pytest.mark.parametrize(("holder", "item"), [
+    ("Loader { id: pane; sourceComponent: LABEL }", "pane.item"), ("Item { id: pane; LABEL }", "pane.children[0]"),
+    ("ListView { id: pane; width: 90; height: 90; model: 1; delegate: LABEL }", "pane.currentItem")])
+def test_a_state_never_keeps_an_item_that_is_gone(app, holder, item, edit):
+    lines = ["Item {", "id: root", "property string word: 'first'", holder.replace("LABEL", "Text { text: 'old'; color: 'white' }"),
+             # This is why the color cannot change alone.
+             "Rectangle {", "id: badge", "states: State { PropertyChanges { target: badge; color: 'red' } } }",
+             "states: State {", f"when: !!{item}", f"PropertyChanges {{ target: {item}; text: root.word }} }} }}"]
+    write_app(app, "\n".join(lines), {})
+    with open_hidden(app.folder) as check:
+        check.wait_until(lambda: check.read_texts() == ["first"], "the state")
+        assert save(check, app, "main.qml", *edit).startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        check.wait_until(lambda: check.read_texts() == ["next"], "the state after the update")
+
+
+def test_an_item_that_no_state_can_hold_is_made_again(app):
+    write_app(app, "Item { Text { id: title; text: 'old' } Column { Text { text: 'a' } } states: State { PropertyChanges { target: title; text: 'set' } } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "text: 'a' }", "text: 'a' } Text { text: 'b' }") == HOT
+
+
+@pytest.mark.parametrize(("aliases", "first", "change"), [
+    ("property alias size: control.font.pixelSize", "font.pixelSize: 16", "font.bold: true; size: root.amount"),
+    ("property alias size: control.font.pixelSize; property alias other: control.font.pixelSize", "other: 16", "size: root.amount"),
+    ("property alias other: control.size; property alias size: control.font.pixelSize", "other: 16", "size: root.amount")])
+def test_a_state_sets_a_value_under_another_name_of_it(app, aliases, first, change):
+    write_app(app, f"Item {{ id: root; property int amount: 28; Card {{ id: card; {first} }}\nstates: State {{ when: true; PropertyChanges {{ target: card; {change} }} }} }}",
+              {"Card.qml": f"import QtQuick 2.15\nText {{ id: control; {aliases} }}"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("card.font.pixelSize") == 28
+        assert save(check, app, "main.qml", ": 16", ": 22").startswith("opened again: ")
+        check.evaluate("amount = 42")
+        assert check.evaluate("card.font.pixelSize") == 42
+
+
+@pytest.mark.parametrize("first", ["other", "size", "font.pixelSize"])
+@pytest.mark.parametrize("last", ["other", "size", "font.pixelSize"])
+def test_two_names_of_a_value_in_one_item(app, first, last):
+    write_app(app, "Item { Card { other: 9 } Card { size: 9 } }" if first == last else f"Item {{ Card {{ id: card; {first}: 16; {last}: 28 }} Card {{ other: 9 }} }}",
+              {"Card.qml": "import QtQuick 2.15\nText { id: control; property alias other: control.size; property alias size: control.font.pixelSize }"})
+    with open_hidden(app.folder) as check:
+        if first == last:
+            assert save(check, app, "main.qml", "size: 9", "size: 8") == HOT
+            assert check.evaluate("children[1].font.pixelSize") == 8
+        else:
+            assert save(check, app, "main.qml", ": 16", ": 22").startswith("opened again: ")
+
+
+def test_a_user_gives_a_value_through_two_aliases(app):
+    write_app(app, "Item { Page { big: 28 } }", {
+        "Card.qml": "import QtQuick 2.15\nText { id: control; property alias other: control.size; property alias size: control.font.pixelSize }",
+        "Page.qml": "import QtQuick 2.15\nItem { property alias big: card.other; Card { id: card; size: 16 } }"})
+    with open_hidden(app.folder) as check:
+        before = check.evaluate("children[0].big")
+        assert save(check, app, "Page.qml", ": 16", ": 22").startswith("opened again: ")
+        assert check.evaluate("children[0].big") == before == 28
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r", "\u2028", "\u2029"])
+def test_a_text_can_go_on_in_the_next_line(end):
+    assert read_escapes(f"bin\\{end}ding") == "binding"
 
 
 def test_a_state_keeps_hot_updates_of_other_values(app):

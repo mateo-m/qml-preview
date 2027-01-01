@@ -52,11 +52,15 @@ LINE_ENDS = {"break", "continue", "false", "null", "return", "this", "true"}
 CONSTANT = {"Array", "Date", "Infinity", "JSON", "Math", "NaN", "Number", "Object", "Promise", "Qt", "String", "Symbol"}
 
 
+# A text goes on in the next line after a `\` before one of these.
+LINE_BREAKS = {"\n", "\r", "\r\n", "\u2028", "\u2029"}
+
+
 def read_escapes(text):
     """A text with its letters in place of `\\x62`, `\\u0062`, `\\u{62}` and `\\i`."""
     def read(found):
         code = found[1] or found[2] or found[3]
-        return chr(int(code, 16)) if code else {"\n": "", "\r\n": ""}.get(found[4], " " if found[4] in "bfnrtv" else found[4])
+        return chr(int(code, 16)) if code else "" if found[4] in LINE_BREAKS else " " if found[4] in "bfnrtv" else found[4]
     return re.sub(r"\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{0*([\da-fA-F]{1,4})\}|(\r\n|.))", read, text, flags=re.DOTALL)
 
 
