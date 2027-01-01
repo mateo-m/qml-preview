@@ -420,8 +420,8 @@ class Comparison:
         except Conflict:
             raise
         except Cold as reason:
-            if name and any("Component" in part.declared.get(name, "") for part in (new.parent, *self.now.files.list_bases(new.parent))):
-                # Code and a `StackView` can have made objects from `property Component page`, and these would stay as they are.
+            if name and (self.was.files.is_reached(old.parent, name) or self.now.files.is_reached(new.parent, name)):
+                # Code and a `StackView` can have made objects from it, and these would stay as they are.
                 raise Conflict(reason) from None
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
@@ -781,7 +781,7 @@ class Hot:
             if name == self.entry and (lost := list_wide_ids(change.gone) & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, {node.id for node in (*change.gone, *change.made) if node.id})
-        given = (names - old for names, old in zip(new.files.given, self.now.files.given, strict=True))
+        given = ({name for name, _ in names - old} for names, old in zip(new.files.given, self.now.files.given, strict=True))
         if is_given(self.paths, (new.traces.bound - self.now.traces.bound).union(*given)):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.

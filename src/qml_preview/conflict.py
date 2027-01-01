@@ -159,21 +159,29 @@ class Files:
         # Whether something can change an object, and keep the old one when a new one takes its place.
         self.is_held = any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
-        self.keys, self.roles, self.made = self.read_first_values(nodes, declared)
-        self.given = self.keys, self.roles, {name for node in self.made for name in node.declared}
+        regions = [region for doc in docs.values() for region in list_regions(doc)]
+        # The names that code and aliases use.
+        self.reads = {name for region in regions for name in region.words} | {
+            read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
+        self.keys, self.roles, self.made = self.read_first_values(nodes, regions)
+        self.given = [{(name, "") for name in self.keys}, {(name, "") for name in self.roles}, {(name, self.files[node]) for node in self.made for name in node.declared}]
 
-    def read_first_values(self, nodes, declared):
+    def read_first_values(self, nodes, regions):
         """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
         objects that code can make. The values can come from anywhere, as in `push("Card.qml", rows[at])`, and nothing tells from where."""
-        regions = [region for doc in self.docs.values() for region in list_regions(doc)]
         texts = {word for doc in self.docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
-        if not CREATORS & texts.union(*(region.words for region in regions)):
+        if not CREATORS & (texts | self.reads):
             return set(), set(), set()
         roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
         made = {node for node in nodes if is_unit(node) and (
-            read_type(node.parent) == "Component" or any(node in value.nodes for name, value in node.parent.values.items() if name in declared)
+            read_type(node.parent) == "Component" or any(node in value.nodes and self.is_reached(node.parent, name) for name, value in node.parent.values.items())
             if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
         return texts.union(*(region.keys | region.sets for region in regions)), roles, made.union(*map(self.list_bases, made))
+
+    def is_reached(self, node, name):
+        """Whether code can make objects from a component in this property: one that the app declares, or one of Qt with a name that code uses."""
+        return any(name in part.declared for part in (node, *self.list_bases(node))) or (
+            name.rpartition(".")[2] in self.reads and bool(node.id or is_unit(node)))
 
     def is_data(self, node):
         return any(read_type(part) in ("ListElement", "QtObject") for part in (node, *self.list_bases(node)))

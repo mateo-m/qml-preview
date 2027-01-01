@@ -1168,14 +1168,38 @@ def test_code_makes_a_component_of_a_file_with_another_kind_of_name(app, name):
 PAGE = FIRST_VALUE.partition("\n")[2]
 
 
+@pytest.mark.parametrize("line", ["Loader { sourceComponent: VALUE }", "Repeater { model: 1; delegate: VALUE }", "Loader { id: pane; sourceComponent: VALUE }"])
+def test_a_component_that_code_cannot_reach_gets_a_new_property(app, line):
+    write_app(app, f"Item {{ {line.replace('VALUE', PAGE)} Row {{ property alias delegate: rows.delegate; Repeater {{ id: rows }} }} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "text: title", "property int size: 1\ntext: 'new'") == HOT
+        assert check.read_texts() == ["new"]
+
+
+def test_an_older_update_gives_way_when_code_starts_to_make_the_component(app):
+    write_app(app, "Item { Card {} Loader { id: pane } function go() { pane.setSource('Other.qml', JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9'))) } }",
+              {"Card.qml": FIRST_VALUE, "Other.qml": FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "Card.qml", "'old'", "'new'") == HOT
+        save(check, app, "main.qml", "Other.qml", "Card.qml")
+        check.evaluate("go()")
+        assert check.read_texts() == ["new", "set"]
+
+
 @pytest.mark.parametrize("edit", [("'old'", "'new'"), ("text: title", "property int size: 1\ntext: 'new'")])
 @pytest.mark.parametrize("line", [
     f"property Component page: {PAGE}\nStackView {{ Component.onCompleted: push(page) }}",
     f"property Component page: {PAGE}\nStackView {{ initialItem: page }}",
     f"property Component page: {PAGE}\nComponent.onCompleted: page.createObject(root)",
-    f"Item {{ id: shelf\nproperty Component page: {PAGE} }} Component.onCompleted: shelf.page.createObject(root)"])
+    f"Item {{ id: shelf\nproperty Component page: {PAGE} }} Component.onCompleted: shelf.page.createObject(root)",
+    f"Book {{ id: book\npageComponent: {PAGE} }} Component.onCompleted: book.pageComponent.createObject(root)",
+    f"Book {{ id: book\ndelegate: {PAGE} }} StackView {{ Component.onCompleted: push(book.delegate) }}",
+    f"property var pageComponent: Component {{ {PAGE} }} Component.onCompleted: pageComponent.createObject(root)",
+    f"Loader {{ id: pane\nactive: false\nsourceComponent: {PAGE} }} Component.onCompleted: pane.sourceComponent.createObject(root)",
+    f"Loader {{ id: pane\nactive: false\nsourceComponent: {PAGE} }} property alias page: pane.sourceComponent\nComponent.onCompleted: page.createObject(root)"])
 def test_an_open_page_from_a_property_gets_the_change(app, line, edit):
-    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {})
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {
+        "Book.qml": "import QtQuick 2.15\nItem { property alias pageComponent: store.page; property alias delegate: store.page\nQtObject { id: store; property Component page } }"})
     with open_hidden(app.folder) as check:
         assert check.read_texts() == ["old"]
         save(check, app, "main.qml", *edit)
