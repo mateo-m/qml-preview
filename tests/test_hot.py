@@ -657,6 +657,18 @@ def test_a_new_page_keeps_its_first_values(app, call):
     "function give(item, name, f) { item[name] = Qt.binding(f) } Component.onCompleted: give(label, 'text', function() { return word })",
     "property var values: ({}); Component.onCompleted: { values.color = Qt.binding(function() { return word }); label.text = values.color }",
     "property alias title: label.text; Component.onCompleted: { var it = Qt.binding(function() { return word }); title = it }",
+    "property string title; onWordChanged: label.text = title = Qt.binding(function() { return word })",
+    "property string title; onWordChanged: { label.text =\ntitle = Qt.binding(function() { return word }) }",
+    "property string title; onWordChanged: { label.text = (title = Qt.binding(function() { return word })) }",
+    "property string title; onWordChanged: { var it; it = (title =\nQt.binding(function() { return word })); label.text = it }",
+    "property string title; readonly property var give: () => title = Qt.binding(function() { return word }); onWordChanged: label.text = give()",
+    "function prepare(options) { options.title = Qt.binding(function() { return word }) } onWordChanged: { var options = {}; prepare(options); label.text = options.title }",
+    "onWordChanged: { var columns = [{}]; columns[0].title = Qt.binding(function() { return word }); label.text = columns[0].title }",
+    "onWordChanged: { var made = Object.assign({}, {}); made.title = Qt.binding(function() { return word }); label.text = made.title }",
+    "property var made: ({}); onWordChanged: { made.title = Qt.binding(function() { return word }); label.text = made.title }",
+    "property var made: ({}); property alias same: root.made; id: root; onWordChanged: { root.made.title = Qt.binding(function() { return word }); label.text = same.title }",
+    "property var item: ({}); onWordChanged: { item.title = Qt.binding(function() { return word }); label.text = item.title }",
+    "onWordChanged: label[`text`] = Qt.binding(function() { return word })",
 ])
 def test_an_update_keeps_a_binding_from_another_place(app, code):
     write_app(app, f"Item {{ property string word; Text {{ id: label; text: 'old' }} {code} }}", {})
@@ -666,6 +678,26 @@ def test_an_update_keeps_a_binding_from_another_place(app, code):
         assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
         check.evaluate("word = 'next'")
         assert check.evaluate("label.text") == "next"
+
+
+@pytest.mark.parametrize("code", [
+    "badge.width = Qt.binding(function() { return size })", "if (size) badge.width = Qt.binding(function() { return size })",
+    "var made = 1\nbadge['width'] = Qt.binding(function() { return size })", "{ badge.border.width = Qt.binding(function() { return size }) }",
+    "if (!size) size = 1; else badge.width = Qt.binding(function() { return size })", "height = Qt.binding(function() { return size })",
+])
+def test_a_plain_binding_from_code_stops_only_its_own_name(app, code):
+    write_app(app, f"Item {{ property int size: 80\nText {{ text: 'old' }}\nRectangle {{ id: badge }}\nComponent.onCompleted: {{ {code} }} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+
+
+@pytest.mark.skipif("qt.version == 5", reason="Qt 6 has this syntax")
+def test_a_binding_through_an_optional_key_stays(app):
+    write_app(app, "Item { property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Qt?.['binding'](function() { return word }) }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.read_texts() == ["next"]
 
 
 @pytest.mark.parametrize("loaded", [
