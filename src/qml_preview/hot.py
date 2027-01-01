@@ -24,7 +24,7 @@ from pathlib import Path
 from shutil import copyfile, rmtree
 from zlib import crc32
 
-from .conflict import Cold, Files, is_bound, overlap
+from .conflict import Cold, Files, is_given, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -288,8 +288,8 @@ class Comparison:
         self.file, self.was, self.now, self.count, self.hidden = file, old, new, count, hidden
         self.old, self.new = old.docs[file], new.docs[file]
         self.names = Names(file, count // PARTS)
-        # The names that code of the app gives a binding.
-        self.bound = old.traces.bound | new.traces.bound
+        # Whether code of the app can give a value a binding.
+        self.binds = old.traces.binds or new.traces.binds
         # The jobs, for each of them, its object and the ids that its code uses, and the names of the values that they set.
         self.jobs, self.uses, self.paths = [], [], set()
         # The objects that go, also for a new one in their place, and those that come.
@@ -418,7 +418,7 @@ class Comparison:
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
             try:
-                if self.bound:
+                if self.binds:
                     raise
                 self.refuse_running(self.was, old)
                 if name or read_type(new.parent) in HOLDS_COMPONENT:
@@ -481,10 +481,9 @@ class Comparison:
         if not files.is_safe(node, name):
             raise Cold(f"{place} does more than to change what a person sees")
         files.refuse_conflict(node, name, self.find_place(node))
-        paths = files.find_paths(node, name)
-        if is_bound(paths, self.bound):
+        if self.binds:
             raise Cold(f"code can give {name} a binding")
-        self.paths |= paths
+        self.paths |= files.find_paths(node, name)
         if not is_there and any(overlap(name, other) for base in files.list_bases(node) for other in base.values):
             raise Cold(f"{place} can also have a value in {node.type}")
 
@@ -768,10 +767,10 @@ class Hot:
             if name == self.entry and (lost := gone & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, gone | made)
-        if is_bound(self.paths, new.traces.bound - self.now.traces.bound | new.files.keys - self.now.files.keys):
+        if self.paths and new.traces.binds or is_given(self.paths, new.files.keys - self.now.files.keys):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.
-        if any(change.bound and change.gone for change in changes.values()) and any(change.made for change in changes.values()):
+        if any(change.binds and change.gone for change in changes.values()) and any(change.made for change in changes.values()):
             raise Cold("code can give the changed part a binding")
         for name, change in changes.items():
             if name.endswith(SCRIPTS) and change.jobs:

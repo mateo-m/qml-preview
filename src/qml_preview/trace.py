@@ -37,8 +37,6 @@ LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", 
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
 # These take the first values of a new object: `createObject(parent, { width: 5 })`.
 CREATORS = {"createObject", "incubateObject", "push", "pushItem", "pushItems", "replace", "replaceCurrentItem", "setInitialProperties", "setSource"}
-# These values of an item of Qt are never a plain object.
-OBJECTS = {"Layout", "anchors", "border", "font", "item", "parent"}
 # Numbers that Qt gives.
 NUMBERS = {"count", "currentIndex", "index", "length"}
 # How a list, an object without functions of Qt, and the answer of a server start.
@@ -85,8 +83,8 @@ class Region:
     sets: set = field(default_factory=set)
     # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
     gives: set = field(default_factory=set)
-    # The names that it gives a binding, each with the one in front of it: `card.title = Qt.binding(...)`. It is "" for a name that it does not tell.
-    bound: set = field(default_factory=set)
+    # Whether it can give a value a binding, with `Qt.binding`.
+    binds: bool = False
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
     # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
@@ -170,7 +168,7 @@ class Reader:
             self.places[word].append((0, len(self.tokens)))
             if word == "Qt":
                 # A parameter can have a binding as its first value.
-                region.bound.add("")
+                region.binds = True
         for at in range(len(self.tokens)):
             self.read(at)
 
@@ -283,29 +281,10 @@ class Reader:
                 # `{ [name]: 5 }` and `{ ...values }` do not name it.
                 yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
 
-    def find_bound(self, at):
-        """The path that gets a binding from the `Qt` at `at`, "" for one that the code does not tell, or None without a binding."""
+    def is_binding(self, at):
+        """Whether the `Qt` at `at` can give a value a binding. Code can also pass on `Qt` itself."""
         after = self.text(at + 2)
-        if self.text(at - 1) == "typeof" or self.text(at + 1) in (".", "?.") and after != "binding" and after != "[" and "\\" not in after:
-            return None
-        if self.text(at + 1) != "." or self.text(at + 3) != "(" or self.text(at - 1) != "=" or self.region.kind == "binding" or not self.region.node:
-            return ""
-        path, last = [], at - 2
-        while True:
-            if self.text(last) == "]" and self.pairs.get(last) == last - 2 and self.text(last - 1)[0] in "\"'":
-                path.insert(0, self.text(last - 1)[1:-1])
-                last -= 3
-                continue
-            path.insert(0, self.text(last))
-            if last < 0 or self.tokens[last].kind != "word":
-                return ""
-            if self.text(last - 1) != ".":
-                break
-            last -= 2
-        # Other code can use the result: `a.text = b.text = Qt.binding(...)`, or `() => b.text = Qt.binding(...)`.
-        is_statement = last == 0 and not (self.region.function and self.region.function.is_expression) or last and (
-            self.text(last - 1) in (";", "{", "}", ")", "else") or self.tokens[last].is_on_new_line and self.tokens[last - 1].ends_expression)
-        return ".".join(path) if is_statement and not self.is_local(last) and not any(re.search(r"[^\w$]", name) for name in path) else ""
+        return self.text(at - 1) != "typeof" and (self.text(at + 1) not in (".", "?.") or after in ("binding", "[") or "\\" in after)
 
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""
@@ -324,7 +303,7 @@ class Reader:
             return
         if token.kind == "text" and "Qt.binding" in name:
             # `Qt.createQmlObject("...")`
-            region.bound.add("")
+            region.binds = True
         if token.kind == "text" and before == "[":
             # `this["text"]`
             region.words.add(name[1:-1])
@@ -335,8 +314,8 @@ class Reader:
         region.words.add(name)
         if name in KEYWORDS:
             return
-        if name == "Qt" and (bound := self.find_bound(at)) is not None:
-            region.bound.add(bound)
+        if name == "Qt" and self.is_binding(at):
+            region.binds = True
         is_member, is_call = before in (".", "?."), after == "("
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
@@ -448,9 +427,8 @@ class Traces:
         while more := {name for name, parts in self.functions.items() if name not in self.effects and any(part.words & self.effects for part in parts)}:
             self.effects |= more
         self.data = find_data(docs)
-        # A plain object can be the value of these, and the code can give its binding to a property of any name.
-        vague = {name for doc in docs.values() for node in doc.nodes for name, header in node.declared.items() if {"alias", "var", "variant"} & {*header.split()}}
-        self.bound = {self.name_bound(path, self.homes[region], vague) for region in regions for path in region.bound}
+        # A binding can go through variables, objects and functions first, so the code does not tell which value gets it.
+        self.binds = any(region.binds for region in regions)
         # The names of functions that can run for code that runs on its own.
         self.tracked, new = set(), set()
         for region in regions:
@@ -465,17 +443,6 @@ class Traces:
             new = {word for name in new for part in self.functions[name] for word in part.words}
         # The objects with code that runs on its own.
         self.owners = {region.node for region in regions if region.node and self.runs_alone(region)}
-
-    def name_bound(self, path, doc, vague):
-        """The name that gets a binding, or "" when its object can be a plain one of JavaScript."""
-        first, *names = path.split(".")
-        if not names:
-            return first
-        holders = [first, *names[:-1]]
-        if vague & {*holders} or not (first in doc.ids or first in OBJECTS) or not {*holders[1:]} <= OBJECTS:
-            return ""
-        # The name of an id says nothing about the value.
-        return ".".join([*(holders[-1:] if holders[-1] not in doc.ids else ()), names[-1]])
 
     def is_unclear(self, names):
         return not names <= self.data

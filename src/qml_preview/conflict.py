@@ -37,13 +37,13 @@ def overlap(name, other):
     return not name or not other or f"{name}.".startswith(f"{other}.") or f"{other}.".startswith(f"{name}.")
 
 
-def is_bound(paths, bound):
-    """Whether code gives a value a binding. `paths` has all the names of the value."""
+def is_given(paths, given):
+    """Whether code gives a value under one of the names in `given`. `paths` has all the names of the value."""
     names = {name for path in paths for name in path.split(".")}
     if any(path.endswith("font") for path in paths):
-        # `var font = label.font; font.bold = Qt.binding(...)`
+        # `var font = label.font; font.bold = true`
         names |= FONT
-    return any(name.rpartition(".")[2] in names or any(overlap(path, name) for path in paths) for name in bound)
+    return any(name.rpartition(".")[2] in names or any(overlap(path, name) for path in paths) for name in given)
 
 
 def read_alias(node, name):

@@ -669,6 +669,12 @@ def test_a_new_page_keeps_its_first_values(app, call):
     "property var made: ({}); property alias same: root.made; id: root; onWordChanged: { root.made.title = Qt.binding(function() { return word }); label.text = same.title }",
     "property var item: ({}); onWordChanged: { item.title = Qt.binding(function() { return word }); label.text = item.title }",
     "onWordChanged: label[`text`] = Qt.binding(function() { return word })",
+    "property var options: ({}); onWordChanged: { let {title} = options; if (!title) title = Qt.binding(function() { return word }); label.text = title }",
+    "onWordChanged: { var [title] = []; title = Qt.binding(function() { return word }); label.text = title }",
+    "onWordChanged: { if (word) { var made = Qt.binding(function() { return word }) } label.text = made }",
+    "signal prepare(var item); onPrepare: item.title = Qt.binding(function() { return word }); onWordChanged: { var made = {}; prepare(made); label.text = made.title }",
+    "onWordChanged: { var maker = { give(item) { item.title = Qt.binding(function() { return word }) } }, made = {}; maker.give(made); label.text = made.title }",
+    "property /* a */var/* b */ item: ({}); onWordChanged: { item.title = Qt.binding(function() { return word }); label.text = item.title }",
 ])
 def test_an_update_keeps_a_binding_from_another_place(app, code):
     write_app(app, f"Item {{ property string word; Text {{ id: label; text: 'old' }} {code} }}", {})
@@ -680,17 +686,6 @@ def test_an_update_keeps_a_binding_from_another_place(app, code):
         assert check.evaluate("label.text") == "next"
 
 
-@pytest.mark.parametrize("code", [
-    "badge.width = Qt.binding(function() { return size })", "if (size) badge.width = Qt.binding(function() { return size })",
-    "var made = 1\nbadge['width'] = Qt.binding(function() { return size })", "{ badge.border.width = Qt.binding(function() { return size }) }",
-    "if (!size) size = 1; else badge.width = Qt.binding(function() { return size })", "height = Qt.binding(function() { return size })",
-])
-def test_a_plain_binding_from_code_stops_only_its_own_name(app, code):
-    write_app(app, f"Item {{ property int size: 80\nText {{ text: 'old' }}\nRectangle {{ id: badge }}\nComponent.onCompleted: {{ {code} }} }}", {})
-    with open_hidden(app.folder) as check:
-        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
-
-
 @pytest.mark.skipif("qt.version == 5", reason="Qt 6 has this syntax")
 def test_a_binding_through_an_optional_key_stays(app):
     write_app(app, "Item { property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Qt?.['binding'](function() { return word }) }", {})
@@ -700,26 +695,12 @@ def test_a_binding_through_an_optional_key_stays(app):
         assert check.read_texts() == ["next"]
 
 
-@pytest.mark.parametrize("loaded", [
-    "badge.opacity = Qt.binding(function() { return theme === 'black' ? 1 : 0.5 })", "item['radius'] = Qt.binding(function() { return theme === 'black' ? 1 : 2 })",
-    "item.border.width = Qt.binding(function() { return theme === 'black' ? 1 : 2 })",
-])
-def test_a_binding_from_code_leaves_other_objects_alone(app, loaded):
-    write_app(app, "Rectangle { color: 'red'; property string theme: 'black'; Rectangle { width: 180; height: 48; color: 'red'; TextInput { width: 150; height: 30 } } "
-              "Column { Repeater { model: 1; Rectangle { width: 9; height: 9; color: 'red' } } } "
-              f"Loader {{ id: badge; x: 200; source: 'Badge.qml'; onLoaded: {loaded} }} }}", {"Badge.qml": "import QtQuick 2.15\nRectangle { width: 30; height: 30 }"})
+def test_an_app_with_a_binding_from_code_still_updates_its_code(app):
+    write_app(app, "Item { property int size: 80\nproperty int sum: 0\nRectangle { id: badge }\nfunction add() { sum += 1 }\n"
+              "Component.onCompleted: badge.width = Qt.binding(function() { return size }) }", {})
     with open_hidden(app.folder) as check:
-        check.evaluate("children[0].children[0].forceActiveFocus()")
-        check.press(Qt.Key_A, Qt.Key_B)
-        text = (app.folder / "app/main.qml").read_text()
-        app.write("app/main.qml", text.replace("'red'", "'blue'"))
-        check.wait_until(lambda: len(check.updates) > 1, "No update")
-        assert check.updates[-1] == HOT
-        assert check.evaluate("[color, children[0].color, children[1].children[0].color].join()") == "#0000ff,#0000ff,#0000ff"
-        assert check.evaluate("[children[0].children[0].text, children[0].children[0].activeFocus].join()") == "ab,true"
-        before = check.evaluate("[badge.item.radius, badge.item.border.width, badge.opacity].join()")
-        check.evaluate("theme = 'green'")
-        assert check.evaluate("[badge.item.radius, badge.item.border.width, badge.opacity].join()") != before
+        assert save(check, app, "main.qml", "+= 1", "+= 2") == HOT
+        assert check.evaluate("(add(), size = 90, [sum, badge.width].join())") == "2,90"
 
 
 @pytest.mark.parametrize("name", ["font.pixelSize", "anchors.leftMargin", "Layout.preferredWidth"])
@@ -857,8 +838,7 @@ def test_a_binding_for_an_id_of_another_file_wins(app):
         assert check.evaluate("label.text") == "next"
 
 
-@pytest.mark.parametrize("code", ["Component.onCompleted: label.text = word", "Component.onCompleted: other.height = Qt.binding(function() { return 20 })",
-                                  "width: Qt.platform.os === 'none' ? 1 : 2"])
+@pytest.mark.parametrize("code", ["Component.onCompleted: label.text = word", "width: Qt.platform.os === 'none' ? 1 : 2"])
 def test_other_code_does_not_stop_an_update(app, code):
     write_app(app, f"Item {{ property string word: 'first'; Item {{ id: other }} Text {{ id: label; text: 'old' }} {code} }}", {})
     with open_hidden(app.folder) as check:
