@@ -1,7 +1,7 @@
 """Find what else can set a value: Qt itself, the users of a component, a state, a binding or an animation."""
 import re
 from collections import defaultdict
-from posixpath import basename, splitext
+from posixpath import basename
 
 from .trace import CREATORS, is_unit, list_around, list_regions, read_escapes, read_type
 
@@ -160,7 +160,7 @@ class Files:
         self.is_held = any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
         self.keys, self.roles, self.made = self.read_first_values(nodes, declared)
-        self.given = self.keys.union(self.roles, *(node.declared for node in self.made))
+        self.given = self.keys, self.roles, {name for node in self.made for name in node.declared}
 
     def read_first_values(self, nodes, declared):
         """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
@@ -172,7 +172,7 @@ class Files:
         roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
         made = {node for node in nodes if is_unit(node) and (
             read_type(node.parent) == "Component" or any(node in value.nodes for name, value in node.parent.values.items() if name in declared)
-            if node.parent else splitext(basename(self.files[node]))[0] in texts)}
+            if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
         return texts.union(*(region.keys | region.sets for region in regions)), roles, made.union(*map(self.list_bases, made))
 
     def is_data(self, node):

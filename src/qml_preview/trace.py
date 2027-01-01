@@ -192,7 +192,10 @@ class Reader:
             region.words |= self.params
             region.keys |= self.params
             region.calls |= self.params
+            region.uses |= self.params
             region.has_effect = "(" in params
+            if "[" in params:
+                region.lookups.add("")
         self.words = {token.text for token in self.tokens}
         for at in range(len(self.tokens)):
             self.read(at)

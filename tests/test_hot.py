@@ -1156,6 +1156,32 @@ def test_code_gives_no_first_value(app, line):
         assert check.read_texts() == ["new"]
 
 
+@pytest.mark.parametrize("name", ["Card.ui.qml", "my-card.qml"])
+def test_code_makes_a_component_of_a_file_with_another_kind_of_name(app, name):
+    write_app(app, f"Item {{ {PANE} pane.setSource('{name}', JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9'))) }}", {name: FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["set"]
+        assert save(check, app, name, "'old'", "'new'").startswith("opened again: ")
+        assert check.read_texts() == ["set"]
+
+
+PAGE = FIRST_VALUE.partition("\n")[2]
+
+
+@pytest.mark.parametrize("edit", [("'old'", "'new'"), ("text: title", "property int size: 1\ntext: 'new'")])
+@pytest.mark.parametrize("line", [
+    f"property Component page: {PAGE}\nStackView {{ Component.onCompleted: push(page) }}",
+    f"property Component page: {PAGE}\nStackView {{ initialItem: page }}",
+    f"property Component page: {PAGE}\nComponent.onCompleted: page.createObject(root)",
+    f"Item {{ id: shelf\nproperty Component page: {PAGE} }} Component.onCompleted: shelf.page.createObject(root)"])
+def test_an_open_page_from_a_property_gets_the_change(app, line, edit):
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["old"]
+        save(check, app, "main.qml", *edit)
+        assert check.read_texts() == ["new"]
+
+
 @pytest.mark.parametrize(("key", "base", "card", "old", "new"), [
     ("highlight", "property alias highlight: title.font.bold; font.weight: Font.Light", "", "Font.Light", "Font.Normal"),
     ("thickness", "property alias thickness: title.font.weight; font.bold: false", "", "false", "!true"),
@@ -1172,7 +1198,8 @@ def test_code_gives_a_first_value_under_another_name(app, line, key, base, card,
         assert save(check, app, "Heading.qml", "letterSpacing: 2", "letterSpacing: 3") == HOT
 
 
-@pytest.mark.parametrize("use", ["Binding { target: label; property: 'text'; value: 'set' }", "Text { text: label.text }"])
+@pytest.mark.parametrize("use", ["Binding { target: label; property: 'text'; value: 'set' }", "Text { text: label.text }",
+                                 "Text { function read(value = label.text) { return value }\ntext: read() }"])
 def test_a_component_uses_the_id_of_a_row(app, use):
     write_app(app, "Item { Repeater { model: 1; delegate: Item { Text { id: label; text: 'old'; color: 'white' } Compact {} } } }", {
         "Compact.qml": f"import QtQuick 2.15\nItem {{ {use} }}"})
@@ -1181,7 +1208,8 @@ def test_a_component_uses_the_id_of_a_row(app, use):
 
 
 @pytest.mark.parametrize("code", ["Component.onCompleted: first = text", "onTextChanged: if (!first) first = text", "property string shown: text; onShownChanged: if (!first) first = shown",
-                                  "function start(value = text) { first = value } Component.onCompleted: start()"])
+                                  "function start(value = text) { first = value } Component.onCompleted: start()",
+                                  "property string key: 'text'\nfunction start(value = title[key]) { first = value } Component.onCompleted: start()"])
 def test_code_reads_a_value_that_an_alias_sets_after_the_update(app, code):
     write_app(app, "Item { Loader { id: pane; active: false; sourceComponent: Card { heading: 'old' } } }", {
         "Card.qml": f"import QtQuick 2.15\nText {{ id: title; property alias heading: title.text; property string first\n{code} }}"})
