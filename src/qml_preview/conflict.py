@@ -120,8 +120,14 @@ class Files:
                 for name in self.names[node]:
                     self.roots[name].append(node)
         self.setters = [setter for doc in docs.values() for setter in find_setters(doc, self.list_bases)]
-        self.deep_aliases = [(node, name, path) for doc in docs.values() for node in doc.nodes for name in node.aliases
-                             if "." in (path := read_alias(node, name)[1])]
+        # In `property alias title: page.heading.text`, any object can be the `heading`. These have the name after each such value.
+        declared = {name for doc in docs.values() for node in doc.nodes for name in node.declared}
+        self.deep_aliases = []
+        for owner, alias in ((node, name) for doc in docs.values() for node in doc.nodes for name in node.aliases):
+            first, _, rest = read_alias(owner, alias)[1].partition(".")
+            while rest and first in declared:
+                self.deep_aliases.append((owner, alias, rest))
+                first, _, rest = rest.partition(".")
         if "" in self.keys:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
@@ -200,6 +206,9 @@ class Files:
                         if target == user.id and overlap(name, path):
                             rest = name[len(path):].lstrip(".")
                             yield owner, alias, f"{alias}.{rest}" if rest else alias
+        for owner, alias, path in self.deep_aliases:
+            if overlap(name, path):
+                yield owner, alias, alias + name[len(path):]
 
     def find_paths(self, node, name):
         """All the names of a value, also those that it has through aliases."""
@@ -207,9 +216,7 @@ class Files:
         while todo:
             for part, path in self.list_origins(*todo.pop(), set()):
                 paths |= {path, *({"font"} & {*part.declared.get(path, "").split()})}
-                # In `property alias title: page.heading.text`, any object can be the `heading`.
-                deep = [(owner, alias, alias) for owner, alias, target in self.deep_aliases if target.endswith(f".{path}")]
-                for owner, alias, outer in (*self.list_aliases(part, path), *deep):
+                for owner, alias, outer in self.list_aliases(part, path):
                     if (owner, alias) not in seen:
                         seen.add((owner, alias))
                         todo.append((owner, outer))

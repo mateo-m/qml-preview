@@ -720,6 +720,41 @@ def test_an_update_keeps_a_binding_from_an_included_file(app, name, code):
         assert check.evaluate("label.text") == "next"
 
 
+def test_an_update_keeps_a_binding_that_two_included_files_make(app):
+    write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }", {
+        "logic.js": "Qt.include('env.inc')\nQt.include('body.inc')", "env.inc": "var platform = Qt",
+        "body.inc": "function title(page) { return platform.binding(function() { return page.word }) }"})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.evaluate("label.text") == "next"
+
+
+@pytest.mark.parametrize(("line", "is_hot"), [("Qt.include('more.js')", True), ("Qt.include('parts/more.js')", False), ("Qt.include('more' + '.js')", False)])
+def test_a_script_that_includes_another(app, line, is_hot):
+    write_app(app, "Item { Text { text: 'old' } Text { text: Logic.one() } }", {"logic.js": f"{line}\nfunction one() {{ return 1 }}", "more.js": "var two = 2"})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nimport "kit.v2"\nItem {')
+    app.write("app/kit.v2/Mark.qml", "import QtQuick 2.15\nItem {}")
+    with open_hidden(app.folder) as check:
+        assert (save(check, app, "main.qml", "'old'", "'new'") == HOT) == is_hot
+
+
+def test_a_module_file_that_is_half_written(app):
+    write_app(app, "Item { Badge {} }", {})
+    app.change("app/main.qml", "Item {", 'import "kit"\nItem {')
+    app.write("app/kit/Badge.qml", "import QtQuick 2.15\nText { text: 'works' }")
+    file, text = app.folder / "app/kit/qmldir", "Badge 1.0 Badge.qml\n# café".encode()
+    file.write_bytes(text[:-1])
+    with open_hidden(app.folder) as check:
+        for saved in (text, text[:-1], text + b"\n"):
+            count = len(check.updates)
+            file.write_bytes(saved)
+            check.wait_until(lambda count=count: len(check.updates) > count, "No update")
+            assert check.read_texts() == ["works"]
+            assert not check.problem
+
+
 def test_a_text_about_bindings_does_not_stop_updates(app):
     write_app(app, "Item { Text { text: 'old' } }", {"notes.md": "The binding of Qt isn't `hot`.", "empty.txt": ""})
     with open_hidden(app.folder) as check:
@@ -750,14 +785,16 @@ def test_a_plain_binding_from_code_stops_only_its_own_name(app, code):
         assert save(check, app, "main.qml", f"{name}: 5", f"{name}: 6") == f"opened again: code can give {name} a binding"
 
 
-def test_an_update_keeps_a_binding_through_an_alias_of_an_object(app):
+@pytest.mark.parametrize("code", ["Component.onCompleted: title = Qt.binding(function() { return word })", "title: word"])
+def test_an_update_keeps_a_binding_through_an_alias_of_an_object(app, code):
     if qt.version == 5:
         pytest.skip("Qt 6 has this alias")
     write_app(app, "Item { id: root; property string word: 'first'; property Text heading: Text { text: 'old' } property alias title: root.heading.text; "
-              "Component.onCompleted: title = Qt.binding(function() { return word }) }", {})
+              f"{code} }}", {})
     with open_hidden(app.folder) as check:
         assert check.evaluate("title") == "first"
-        assert save(check, app, "main.qml", "'old'", "'new'") == "opened again: code can give text a binding"
+        assert save(check, app, "main.qml", "'old'", "'new'") != HOT
+        assert check.evaluate("title") == "first"
 
 
 @pytest.mark.parametrize("line", ["internal Mark Badge.qml", "Mark 1.0 Badge.qml # a note", "singleton Mark 1.0 Badge.qml", "Mark 1.0 Badge.qml", "Mark Badge.qml"])
@@ -766,6 +803,13 @@ def test_the_names_in_a_qmldir(app, line):
     app.write("app/Badge.qml", "import QtQuick 2.15\nItem {}")
     with open_hidden(app.folder) as check:
         assert check.preview.hot.find_names("Badge.qml") == {"Badge", "Mark"}
+
+
+def test_the_names_of_a_designer_file_and_of_one_in_a_folder(app):
+    app.write("app/kit/qmldir", "module Kit\nMark 1.0 parts/Badge.ui.qml\n")
+    app.write("app/kit/parts/Badge.ui.qml", "import QtQuick 2.15\nItem {}")
+    with open_hidden(app.folder) as check:
+        assert check.preview.hot.find_names("kit/parts/Badge.ui.qml") == {"Badge", "Mark"}
 
 
 @pytest.mark.parametrize("name", ["tool.mjs", "tool.js"])
@@ -779,9 +823,31 @@ def test_a_script_with_its_own_qt_gives_no_binding(app, name):
         assert save(check, app, "main.qml", "'old'", "'new'") == HOT
 
 
+@pytest.mark.parametrize("code", ["function other(Qt) { return Qt.a }", "function other(a, Qt) { var b = a\nreturn [Qt, b] }",
+                                  "function other() { for (var Qt = 0, a = 2; Qt < a; Qt++) { a -= Qt } return Qt }", "function other() { if (1) { var Qt = 1 } return Qt }",
+                                  "function other() { for (let a = 0, Qt = 2; a < Qt; a++) show(Qt) }", "function other() { let [a, Qt] = [1, 2]; return Qt }",
+                                  "function other() { var a, Qt; Qt = 1; return Qt }", "function other() { const { a: Qt } = { a: 1 }; return [a => Qt] }",
+                                  "function other() { try { show() } catch (Qt) { return Qt } }", "var other = Qt => Qt + 1", "var other = (a, Qt) => { return Qt }",
+                                  "var a = 1; function Qt(b) { return b }; a = Qt(a)", "function other() { return [1].map(function(Qt) { return Qt }) }",
+                                  "function other() { return [1].map(function(a, { b: [Qt], c }) { return [Qt, c] }) }", "var other = (a, ...Qt) => Qt"])
+def test_a_script_with_its_own_qt_in_a_part_of_it_gives_no_binding(app, code):
+    write_app(app, "Item { Text { text: 'old' } Text { text: Logic.show(1) } }", {"logic.js": f"{code}\nfunction show(value) {{ return value }}"})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+
+
 @pytest.mark.parametrize("code", ["function title(page) { { let Qt = 1 } return Qt.binding(function() { return page.word }) }",
                                   "for (let Qt of [1]) {} function title(page) { return Qt.binding(function() { return page.word }) }",
+                                  "var next = 0\nif (next) next++, Qt = {}\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
                                   "var count = 1\ncount++, Qt.callLater(Date)\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
+                                  "function other(a) { if (a) { let Qt = 1 } else { var b = 1 } }\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
+                                  "function other(Qt) { return Qt.binding(() => word) }\nfunction title(page) { const word = 1; return other(Qt) || Qt.binding(() => page.word) }",
+                                  "var other = Qt => 1, title = page => Qt.binding(() => page.word)", "var other = Qt => 1\nvar title = page => Qt.binding(() => page.word)",
+                                  "function other(a = Qt) { return a }\nfunction title(page) { return other().binding(() => page.word) }",
+                                  "function title(page) { const { [Qt.binding(() => 1) && 'word']: word } = page; return Qt.binding(() => page.word) }",
+                                  "function title(page) { for (let Qt = 0; Qt < 1; Qt++) page.count\nreturn Qt.binding(() => page.word) }",
+                                  "function title(page) { var a = 1\nif (a) a++, Qt\nreturn Qt.binding(() => page.word) }",
                                   "function title(page) { var q = Qt; function other() { var Qt = 1 } return q.binding(function() { return page.word }) }"])
 def test_a_qt_in_a_part_of_a_script_hides_no_binding(app, code):
     write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }",

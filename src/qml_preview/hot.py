@@ -125,20 +125,6 @@ def is_code(node, name):
     return is_handler(name)
 
 
-def can_bind(path):
-    """Whether the code in a file with any ending can give a value a binding."""
-    data = path.read_bytes()
-    if b"Qt" not in data or not re.search(rb"bind|\\[ux]", data):
-        return False
-    if len(data) > 10_000_000:
-        # It would take seconds to read its code.
-        return bool(re.search(rb"\bbinding\b", data))
-    try:
-        return any(region.bound for region in list_regions(read_script(data.decode())))
-    except (Unreadable, UnicodeDecodeError):
-        return bool(re.search(rb"\bQt\W{1,20}binding\b", data))
-
-
 def add_marks(doc, file, version, traces, top=None):
     """The text of a QML file, or of its object `top`, with our additions."""
     names, text = Names(file, version), Text(doc.text)
@@ -270,8 +256,8 @@ def align(old, new, place, can_mix):
 class Version:
     """All the files of an app that `syntax.py` can read, and what `trace.py` and `conflict.py` find in them."""
 
-    def __init__(self, docs, read_names, bound=()):
-        self.docs, self.traces = docs, Traces(docs, bound)
+    def __init__(self, docs, read_names):
+        self.docs, self.traces = docs, Traces(docs)
         self.files = Files(docs, read_names)
         self.regions = {(region.node or doc, region.name): region for region, doc in self.traces.homes.items()}
 
@@ -657,8 +643,8 @@ class Hot:
         self.runtime = "qrc:/qml-preview/runtime.js" if is_program else Path(__file__).with_name("runtime.js").as_uri()
         self.folder, self.running, self.has_new_font = folder, place / "0", False
         self.version, self.docs, self.plain, self.now = 0, {}, set(), None
-        # It has "" if a file that is neither QML nor one of `SCRIPTS` can give a value a binding.
-        self.bound = set()
+        # The names that each `qmldir` gives a component.
+        self.names = {}
         # The names of functions that code on its own can call only since an update. The open files do not tell when these run.
         self.hidden = set()
         # The names of the values that updates set. A late object first gets the values of the code that makes it, and then those.
@@ -697,9 +683,8 @@ class Hot:
                 except Unreadable:
                     self.docs.pop(name, None)
                     self.unreadable.add(name)
-        # Code can also be in a file with another ending, such as `Qt.include("parts.inc")`.
-        self.bound = {"" for name in names if not name.endswith((".qml", *SCRIPTS, *PICTURES, *FONTS)) and can_bind(self.folder / name)}
-        self.now = Version(dict(self.docs), self.find_names, self.bound)
+        self.names = self.read_names(names)
+        self.now = Version(dict(self.docs), self.find_names)
         for name in names:
             source, target = self.folder / name, self.running / name
             data = self.mark(name).encode() if name.endswith((".qml", *SCRIPTS)) else None
@@ -769,7 +754,7 @@ class Hot:
                 except Unreadable as error:
                     raise Cold(f"{name} has a syntax that the preview does not know: {error}") from None
         self.refuse_unseen(docs)
-        new = Version(self.docs | docs, self.find_names, self.bound) if docs else self.now
+        new = Version(self.docs | docs, self.find_names) if docs else self.now
         self.now.refuse_other_traces(new)
         changes = {name: Comparison(name, self.now, new, self.version * PARTS, self.hidden) for name in docs}
         for name, change in changes.items():
@@ -821,10 +806,18 @@ class Hot:
 
     def find_names(self, file):
         """The names under which other files use the component of this one."""
-        path = self.folder / file
-        text = (path.parent / "qmldir").read_text("utf-8") if (path.parent / "qmldir").is_file() else ""
-        lines = [re.sub(r"#.*|^\s*(internal|singleton)\s", "", line).split() for line in text.splitlines()]
-        return {path.stem, *(words[0] for words in lines if words and words[-1] == path.name)}
+        # Qt knows `Page.ui.qml` as `Page`.
+        return {file.rpartition("/")[2].partition(".")[0], *self.names.get(file, ())}
+
+    def read_names(self, names):
+        found = defaultdict(set)
+        for name in names:
+            if name.rpartition("/")[2] == "qmldir":
+                for line in self.read_text(name).splitlines():
+                    words = re.sub(r"#.*|^\s*(internal|singleton)\s", "", line).split()
+                    if words:
+                        found[join(name, words[-1])].add(words[0])
+        return found
 
 
 def list_required(node):

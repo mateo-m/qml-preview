@@ -8,6 +8,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from math import inf
+from posixpath import dirname, join, normpath, splitext
 
 # Only a person causes these signals.
 USER_SIGNALS = {"accepted", "activated", "canceled", "clicked", "doubleClicked", "longPressed", "pressAndHold", "pressed", "released", "tapped",
@@ -45,6 +46,8 @@ DATA = {"[", "{", "JSON"}
 NO_VALUES = re.compile(r"on\w+Changed|onLoaded|script|Component\.on(Completed|Destruction)")
 # A block starts after these, and not an object or a list of names.
 BEFORE_BLOCK = {")", "=>", "else", "do", "try", "finally"}
+# The code after these and their brackets is not that of a function.
+BLOCK_WORDS = {"await", "for", "if", "switch", "while", "with"}
 # A statement can end after these words, at the end of their line.
 LINE_ENDS = {"break", "continue", "false", "null", "return", "this", "true"}
 # The functions of Qt itself and of JavaScript belong to these.
@@ -159,8 +162,8 @@ def find_locals(tokens, pairs):
 class Reader:
     """Reads one region."""
 
-    def __init__(self, doc, region, params, has_own_qt=False):
-        self.doc, self.region, self.tokens, self.has_own_qt = doc, region, doc.find_tokens(region.start, region.end), has_own_qt
+    def __init__(self, doc, region, params, own_qt=()):
+        self.doc, self.region, self.tokens, self.own_qt = doc, region, doc.find_tokens(region.start, region.end), own_qt
         self.params = {*re.findall(r"[\w$]+", params)}
         self.pairs = pair_brackets(self.tokens)
         self.places = find_locals(self.tokens, self.pairs)
@@ -173,7 +176,7 @@ class Reader:
         region.starts = self.values
         for word in self.params:
             self.places[word].append((0, len(self.tokens)))
-        if "Qt" in self.params:
+        if "Qt" in self.params and not self.is_own_qt(region.start):
             # A parameter can have a binding as its first value.
             region.bound.add(("", ""))
         self.words = {token.text for token in self.tokens}
@@ -187,7 +190,8 @@ class Reader:
         return any(first <= at <= last for first, last in self.places.get(self.tokens[at].text, ()))
 
     def is_member(self, at):
-        return self.text(at - 1) in (".", "?.")
+        # `...name` has three dots.
+        return self.text(at - 1) in (".", "?.") and self.text(at - 2) != "."
 
     def is_own(self, at):
         """Whether what ends at `at` is a name of this code, for something that this code made."""
@@ -289,10 +293,13 @@ class Reader:
                 # `{ [name]: 5 }` and `{ ...values }` do not name it.
                 yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
 
+    def is_own_qt(self, start):
+        return any(first <= start <= last for first, last in self.own_qt)
+
     def is_binding(self, at):
         """Whether the `Qt` at `at` can give a value a binding. Code can also pass on `Qt` itself."""
         after = self.text(at + 2)
-        if self.text(at - 1) == "typeof" or self.has_own_qt and not self.is_member(at):
+        if self.text(at - 1) == "typeof" or not self.is_member(at) and self.is_own_qt(self.tokens[at].start):
             return False
         return self.text(at + 1) not in (".", "?.") or after in ("binding", "[") or "\\" in after
 
@@ -366,7 +373,7 @@ class Reader:
             return
         if name == "Qt" and self.is_binding(at):
             region.bound.add(self.find_bound(at))
-        is_member, is_call = before in (".", "?."), after == "("
+        is_member, is_call = self.is_member(at), after == "("
         if name == "binding" and is_member and self.text(at - 2) != "Qt":
             # `this["Q" + "t"].binding(...)`
             region.bound.add(("", ""))
@@ -421,23 +428,89 @@ def find_data(docs):
     return {name for name in own if starts[name] and starts[name] <= DATA}
 
 
-def declares_qt(doc):
-    """Whether a script has its own `Qt`, as the short names of a built package can be: `var a = 1, Qt = 2`, outside all brackets."""
-    words, pairs, at = [token.text for token in doc.tokens], pair_brackets(doc.tokens), 0
-    while at < len(words):
-        if words[at] in ("var", "let", "const", ",") and words[at + 1:at + 3] == ["Qt", "="]:
+def find_own_qt(doc):
+    """The parts of a script with a `Qt` of their own, as the short names of a built package can be: `var a = 1, Qt = 2`. It leaves out the
+    forms that are not clear, so that no use of the real one is in these parts."""
+    words, pairs, found = [token.text for token in doc.tokens], pair_brackets(doc.tokens), []
+    # The open brackets, each with whether the code in it is at a list such as `var a, b`.
+    blocks, lists = [-1], [""]
+
+    def add(first, last):
+        found.append((doc.tokens[max(first, 0)].start, doc.tokens[min(last, len(words) - 1)].start))
+
+    def find_end(at):
+        """The last token of the statement or the expression at `at`."""
+        if words[at:at + 1] == ["{"]:
+            return pairs.get(at, at)
+        while at + 1 < len(words) and words[at + 1] not in (",", ";", ")", "]", "}") and not doc.tokens[at + 1].is_on_new_line:
+            at = pairs.get(at + 1, at + 1)
+        return at
+
+    def is_function(at):
+        return at < 0 or words[at - 1] == "=>" or words[at - 1] == ")" and words[pairs.get(at - 1, 0) - 1] not in BLOCK_WORDS
+
+    def has_qt(at):
+        """Whether the names at `at` have it: `Qt`, `(a, ...Qt)`, `{ a, b: Qt }`, or `[a, { Qt }]`, but not `{ [Qt.a]: b }`."""
+        if at not in pairs:
+            return words[at:at + 1] == ["Qt"]
+        place, last = at + 1, pairs[at]
+        while place < last:
+            after = words[pairs.get(place, place) + 1]
+            is_first = words[place - 1] in (words[at], ",", ":") or words[place - 3:place] == [".", ".", "."]
+            if is_first and after in (",", "=", words[last]) and has_qt(place):
+                return True
+            place = pairs.get(place, place) + 1
+        return False
+
+    for at, token in enumerate(doc.tokens):
+        word, before = token.text, words[at - 1] if at else ";"
+        if word == ";" or token.is_on_new_line and before != ",":
+            lists[-1] = ""
+        if token.kind == "sign" and word in (")", "]", "}") and len(blocks) > 1:
+            blocks.pop()
+            lists.pop()
+        elif word in ("in", "of"):
+            lists[-1] = ""
+        elif word in ("var", "let", "const"):
+            lists[-1] = word
+        if lists[-1] and word in ("var", "let", "const", ",") and has_qt(at + 1):
+            block = blocks[-1]
+            if lists[-1] == "var":
+                block = next(block for block in reversed(blocks) if block < 0 or words[block] == "{" and is_function(block))
+            if block >= 0 and words[block] == "(":
+                # `for (let Qt = 0; ...)`
+                add(block, find_end(pairs.get(block, block) + 1))
+            else:
+                add(block, pairs.get(block, len(words)))
+        if word in ("class", "function") and words[at + 1:at + 2] == ["Qt"] and (
+                before in (";", "{", "}", "export") or token.is_on_new_line and doc.tokens[at - 1].ends_expression):
+            add(blocks[-1], pairs.get(blocks[-1], len(words)))
+        if word == "=>" and has_qt(pairs.get(at - 1, at - 1)):
+            add(pairs.get(at - 1, at - 1), find_end(at + 1))
+        if word == "{" and before == ")" and not token.is_on_new_line and words[(first := pairs.get(at - 1, 0)) - 1] not in BLOCK_WORDS and has_qt(first):
+            add(first, pairs.get(at, at))
+        if token.kind == "sign" and word in ("(", "[", "{"):
+            blocks.append(at)
+            lists.append("")
+    return found
+
+
+def loads_unread_script(file, doc, docs):
+    """Whether the code loads a script that is not in `docs`, such as `Qt.include("parts.inc")`. It can do anything."""
+    for name, is_script in doc.loads:
+        path = normpath(join(dirname(file), name))
+        if path not in docs and (is_script or splitext(path)[1] and not any(other.startswith(f"{path}/") for other in docs)):
             return True
-        at = max(at, pairs.get(at, at)) + 1
     return False
 
 
 def read_regions(doc):
     """All the code of a file."""
-    has_own_qt = not doc.root and declares_qt(doc)
+    own_qt = () if doc.root else find_own_qt(doc)
 
     def read(node, name, kind, part, function=None):
         region = Region(node, name, kind, part.start, part.end, function)
-        Reader(doc, region, function.params if function else "", has_own_qt)
+        Reader(doc, region, function.params if function else "", own_qt)
         return region
 
     if not doc.root:
@@ -448,7 +521,7 @@ def read_regions(doc):
             yield read(None, function.name, "function", function, function)
         for start, end in [*parts, (at, len(doc.text))]:
             region = Region(None, "", "script", start, end)
-            Reader(doc, region, "", has_own_qt)
+            Reader(doc, region, "", own_qt)
             yield region
     for node in doc.nodes:
         for name, value in (*node.aliases.items(), *node.values.items()):
@@ -470,7 +543,7 @@ def list_regions(doc):
 class Traces:
     """What the preview must hear from the code of all the files of a version."""
 
-    def __init__(self, docs, bound):
+    def __init__(self, docs):
         self.docs, self.homes = docs, {region: doc for doc in docs.values() for region in list_regions(doc)}
         regions = [*self.homes]
         # The ids that a script can have from the file that imports it.
@@ -497,7 +570,8 @@ class Traces:
         # An object in a type of the app can be a component of its own. What is in it can then have a value with the name of an id around it.
         is_unclear = any(takes_component(node) for doc in docs.values() for node in doc.nodes)
         # The names of the values that code gives a binding, with "" for one that it does not tell.
-        self.bound = {*bound, *("" if (holder or name) in given or holder and is_unclear else name for region in regions for holder, name in region.bound)}
+        self.bound = {"" for file, doc in docs.items() if loads_unread_script(file, doc, docs)}
+        self.bound |= {"" if (holder or name) in given or holder and is_unclear else name for region in regions for holder, name in region.bound}
         # The names of functions that can run for code that runs on its own.
         self.tracked, new = set(), set()
         for region in regions:
@@ -505,8 +579,7 @@ class Traces:
                 new |= region.calls
             elif self.runs_alone(region):
                 new |= region.words
-            if region.kind == "script" or region.kind == "handler" and self.runs_alone(region):
-                new |= self.find_hidden(region)
+        new |= self.find_hidden(region for region in regions if region.kind == "script" or region.kind == "handler" and self.runs_alone(region))
         while new := new & self.functions.keys() - self.tracked:
             self.tracked |= new
             new = {word for name in new for part in self.functions[name] for word in part.words}
@@ -516,9 +589,9 @@ class Traces:
     def is_unclear(self, names):
         return not names <= self.data
 
-    def find_hidden(self, region):
+    def find_hidden(self, regions):
         """The functions that the code can find by a name that it puts together, also through the functions that it calls."""
-        found, todo = set(), [region]
+        found, todo = set(), [*regions]
         while todo:
             part = todo.pop()
             if self.is_unclear(part.finds):

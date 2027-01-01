@@ -139,6 +139,18 @@ class Document:
         words = [token.text for token in self.tokens[:len(self.head)]]
         return {words[at + 2] for at, word in enumerate(words[:-2]) if self.root and word.endswith(('.js"', '.mjs"')) and words[at + 1] == "as"}
 
+    @cached_property
+    def loads(self):
+        """The files and folders that it imports or includes, each with whether it must be a script."""
+        words, found = [token.text for token in self.tokens], []
+        for at, word in enumerate(words):
+            if word in ("import", "from") and at + 1 < len(words) and self.tokens[at + 1].kind == "text":
+                found.append((words[at + 1][1:-1], not self.root and words[at + 1][1] == "."))
+            elif word == "include" and words[max(0, at - 2):at] == ["Qt", "."]:
+                # `Qt.include(name)` does not tell the file.
+                found.append((words[at + 2][1:-1] if words[at + 3:at + 4] in ([")"], [","]) and self.tokens[at + 2].kind == "text" else "", True))
+        return found
+
     def find_tokens(self, start, end):
         return self.tokens[bisect_left(self.starts, start):bisect_left(self.starts, end)]
 
