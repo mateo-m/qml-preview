@@ -22,6 +22,7 @@ from functools import cached_property
 from itertools import pairwise, takewhile
 from pathlib import Path
 from shutil import copyfile, rmtree
+from urllib.parse import unquote
 from zlib import crc32
 
 from .conflict import Cold, Files, is_given, overlap
@@ -643,7 +644,6 @@ class Hot:
         self.runtime = "qrc:/qml-preview/runtime.js" if is_program else Path(__file__).with_name("runtime.js").as_uri()
         self.folder, self.running, self.has_new_font = folder, place / "0", False
         self.version, self.docs, self.plain, self.now = 0, {}, set(), None
-        # The names that each `qmldir` gives a component.
         self.names = {}
         # The names of functions that code on its own can call only since an update. The open files do not tell when these run.
         self.hidden = set()
@@ -807,16 +807,18 @@ class Hot:
     def find_names(self, file):
         """The names under which other files use the component of this one."""
         # Qt knows `Page.ui.qml` as `Page`.
-        return {file.rpartition("/")[2].partition(".")[0], *self.names.get(file, ())}
+        name = file.rpartition("/")[2]
+        return {name.partition(".")[0], *self.names.get(name, ())}
 
     def read_names(self, names):
+        """The names that each `qmldir` gives a file, without its folder: Qt can also take it from `+selector`."""
         found = defaultdict(set)
         for name in names:
             if name.rpartition("/")[2] == "qmldir":
-                for line in self.read_text(name).splitlines():
+                for line in self.read_text(name).lstrip("\ufeff").splitlines():
                     words = re.sub(r"#.*|^\s*(internal|singleton)\s", "", line).split()
                     if words:
-                        found[join(name, words[-1])].add(words[0])
+                        found[unquote(words[-1]).rpartition("/")[2]].add(words[0])
         return found
 
 

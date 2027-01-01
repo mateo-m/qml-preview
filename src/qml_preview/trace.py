@@ -439,27 +439,36 @@ def find_own_qt(doc):
         found.append((doc.tokens[max(first, 0)].start, doc.tokens[min(last, len(words) - 1)].start))
 
     def find_end(at):
-        """The last token of the statement or the expression at `at`."""
-        if words[at:at + 1] == ["{"]:
-            return pairs.get(at, at)
+        """The last token of the expression at `at`, or of its first part."""
+        at = pairs.get(at, at)
         while at + 1 < len(words) and words[at + 1] not in (",", ";", ")", "]", "}") and not doc.tokens[at + 1].is_on_new_line:
             at = pairs.get(at + 1, at + 1)
         return at
+
+    def find_body_end(at):
+        """The last token of the body of a loop at `at`, or of its first part."""
+        while words[at:at + 1] in (["for"], ["if"], ["while"]):
+            at = pairs.get(at + 1, at + 1) + 1
+        if words[at:at + 1] == ["{"]:
+            return pairs.get(at, at)
+        return at if words[at:at + 1] in ([";"], ["do"], ["switch"], ["try"]) else find_end(at)
 
     def is_function(at):
         return at < 0 or words[at - 1] == "=>" or words[at - 1] == ")" and words[pairs.get(at - 1, 0) - 1] not in BLOCK_WORDS
 
     def has_qt(at):
-        """Whether the names at `at` have it: `Qt`, `(a, ...Qt)`, `{ a, b: Qt }`, or `[a, { Qt }]`, but not `{ [Qt.a]: b }`."""
+        """Whether the names at `at` have it: `Qt`, `(a, ...Qt)`, `{ a, b: Qt }`, or `[a, { Qt }]`. A first value is not a name: `(a = Qt)`."""
         if at not in pairs:
             return words[at:at + 1] == ["Qt"]
-        place, last = at + 1, pairs[at]
-        while place < last:
-            after = words[pairs.get(place, place) + 1]
-            is_first = words[place - 1] in (words[at], ",", ":") or words[place - 3:place] == [".", ".", "."]
-            if is_first and after in (",", "=", words[last]) and has_qt(place):
+        part = at + 1
+        while part < pairs[at]:
+            end = pairs.get(part, part) + 1
+            name = end + 1 if words[at] == "{" and words[end] == ":" else part + 3 if words[part] == "." else part
+            if has_qt(name):
                 return True
-            place = pairs.get(place, place) + 1
+            while part < pairs[at] and words[part] != ",":
+                part = pairs.get(part, part) + 1
+            part += 1
         return False
 
     for at, token in enumerate(doc.tokens):
@@ -479,7 +488,7 @@ def find_own_qt(doc):
                 block = next(block for block in reversed(blocks) if block < 0 or words[block] == "{" and is_function(block))
             if block >= 0 and words[block] == "(":
                 # `for (let Qt = 0; ...)`
-                add(block, find_end(pairs.get(block, block) + 1))
+                add(block, find_body_end(pairs.get(block, block) + 1))
             else:
                 add(block, pairs.get(block, len(words)))
         if word in ("class", "function") and words[at + 1:at + 2] == ["Qt"] and (

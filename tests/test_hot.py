@@ -731,6 +731,32 @@ def test_an_update_keeps_a_binding_that_two_included_files_make(app):
         assert check.evaluate("label.text") == "next"
 
 
+@pytest.mark.skipif("qt.version == 5", reason="Qt 6 has this syntax")
+@pytest.mark.parametrize("lines", ["import { title } from 'parts/title'\nexport function show(page) { return title(page) }", "export { title as show } from 'parts/title'",
+                                   "Qt?.include('parts/title')\nfunction show(page) { return title(page) }"])
+def test_an_update_keeps_a_binding_from_a_script_without_an_ending(app, lines):
+    name = "logic.mjs" if "export" in lines else "logic.js"
+    write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.show(root) }", {
+        name: lines, "parts/title": ("export " if "export" in lines else "") + "function title(page) { return Qt.binding(function() { return page.word }) }"})
+    app.change("app/main.qml", "Item {", f'import "{name}" as Logic\nItem {{')
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("label.text") == "first"
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.evaluate("label.text") == "next"
+
+
+def test_a_script_with_a_bracket_too_much(app):
+    write_app(app, "Item { Text { text: Logic.result } }", {"logic.js": "var rows = [['works']], key = 0\nvar result = rows0][key]"})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
+    with open_hidden(app.folder) as check:
+        assert "logic.js:2" in check.problem["place"]
+        count = len(check.updates)
+        app.change("app/logic.js", "rows0]", "rows[0]")
+        check.wait_until(lambda: len(check.updates) > count, "No update")
+        assert check.read_texts() == ["works"]
+
+
 @pytest.mark.parametrize(("line", "is_hot"), [("Qt.include('more.js')", True), ("Qt.include('parts/more.js')", False), ("Qt.include('more' + '.js')", False)])
 def test_a_script_that_includes_another(app, line, is_hot):
     write_app(app, "Item { Text { text: 'old' } Text { text: Logic.one() } }", {"logic.js": f"{line}\nfunction one() {{ return 1 }}", "more.js": "var two = 2"})
@@ -797,7 +823,7 @@ def test_an_update_keeps_a_binding_through_an_alias_of_an_object(app, code):
         assert check.evaluate("title") == "first"
 
 
-@pytest.mark.parametrize("line", ["internal Mark Badge.qml", "Mark 1.0 Badge.qml # a note", "singleton Mark 1.0 Badge.qml", "Mark 1.0 Badge.qml", "Mark Badge.qml"])
+@pytest.mark.parametrize("line", ["internal Mark Badge.qml", "Mark 1.0 Badge.qml # a note", "singleton Mark 1.0 Badge.qml", "Mark 1.0 Badge.qml", "Mark Badge.qml", "Mark 1.0 %42adge.qml"])
 def test_the_names_in_a_qmldir(app, line):
     app.write("app/qmldir", f"module Parts\n{line}\n")
     app.write("app/Badge.qml", "import QtQuick 2.15\nItem {}")
@@ -846,6 +872,10 @@ def test_a_script_with_its_own_qt_in_a_part_of_it_gives_no_binding(app, code):
                                   "var other = Qt => 1, title = page => Qt.binding(() => page.word)", "var other = Qt => 1\nvar title = page => Qt.binding(() => page.word)",
                                   "function other(a = Qt) { return a }\nfunction title(page) { return other().binding(() => page.word) }",
                                   "function title(page) { const { [Qt.binding(() => 1) && 'word']: word } = page; return Qt.binding(() => page.word) }",
+                                  "function title(page, make = page.other ? page.other : Qt) { return make.binding(() => page.word) }",
+                                  "function other({ Qt: a }, [b = 1 ? 2 : Qt]) { return b }\nfunction title(page) { return Qt.binding(() => page.word) }",
+                                  "function title(page) { for (let Qt = 0; Qt < 0;); return Qt.binding(() => page.word) }",
+                                  "function title(page) { for (let Qt of [1]) if (Qt) { page.count } return Qt.binding(() => page.word) }",
                                   "function title(page) { for (let Qt = 0; Qt < 1; Qt++) page.count\nreturn Qt.binding(() => page.word) }",
                                   "function title(page) { var a = 1\nif (a) a++, Qt\nreturn Qt.binding(() => page.word) }",
                                   "function title(page) { var q = Qt; function other() { var Qt = 1 } return q.binding(function() { return page.word }) }"])

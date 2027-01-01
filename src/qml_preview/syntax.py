@@ -145,8 +145,8 @@ class Document:
         words, found = [token.text for token in self.tokens], []
         for at, word in enumerate(words):
             if word in ("import", "from") and at + 1 < len(words) and self.tokens[at + 1].kind == "text":
-                found.append((words[at + 1][1:-1], not self.root and words[at + 1][1] == "."))
-            elif word == "include" and words[max(0, at - 2):at] == ["Qt", "."]:
+                found.append((words[at + 1][1:-1], not self.root))
+            elif word == "include" and words[max(0, at - 2):at] in (["Qt", "."], ["Qt", "?."]):
                 # `Qt.include(name)` does not tell the file.
                 found.append((words[at + 2][1:-1] if words[at + 3:at + 4] in ([")"], [","]) and self.tokens[at + 2].kind == "text" else "", True))
         return found
@@ -204,7 +204,7 @@ def list_all(tokens):
 
 
 def read_tokens(text, at=0, is_inner=False):
-    tokens, is_on_new_line, depth = [], True, 0
+    tokens, is_on_new_line, closers = [], True, []
     while at < len(text):
         found = TOKEN.match(text, at)
         if not found:
@@ -222,12 +222,18 @@ def read_tokens(text, at=0, is_inner=False):
                 raise Unreadable("a regular expression")
             kind, end = "text", found.end()
         tokens.append(Token(kind, text[at:end], at, end, is_on_new_line, inner))
-        depth += (sign == "{") - (sign == "}")
-        if is_inner and depth < 0:
-            return tokens
+        if kind == "sign" and sign in CLOSERS:
+            closers.append(CLOSERS[sign])
+        elif kind == "sign" and sign in CLOSERS.values():
+            if is_inner and not closers and sign == "}":
+                return tokens
+            if not closers or closers.pop() != sign:
+                raise Unreadable(f"{sign!r} without its start")
         at, is_on_new_line = end, False
     if is_inner:
         raise Unreadable("a template without an end")
+    if closers:
+        raise Unreadable(f"no {closers[-1]!r} at the end")
     return tokens
 
 
@@ -254,16 +260,13 @@ class Parser:
 
     def skip_group(self):
         """Go after the bracket that closes the one here."""
-        closers = [CLOSERS[self.take().text]]
-        while closers:
+        depth = 0
+        while True:
             sign = self.take()
             if sign.kind == "sign":
-                if sign.text in CLOSERS:
-                    closers.append(CLOSERS[sign.text])
-                elif sign.text == closers[-1]:
-                    closers.pop()
-                elif sign.text in (")", "]", "}"):
-                    raise Unreadable(f"{sign.text!r} in place of {closers[-1]!r}")
+                depth += (sign.text in CLOSERS) - (sign.text in CLOSERS.values())
+            if not depth:
+                return
 
     def take_path(self):
         words = [self.take_word().text]
