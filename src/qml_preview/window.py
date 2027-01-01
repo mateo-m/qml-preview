@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import qt, stand_ins_folder
 from .hot import SCRIPTS, Cold
-from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
+from .preview import LATE, NO_KEEPER, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, QtGui, QtQml, QtQuick, delete, evaluate, qml_folder
 from .store import Store
@@ -300,9 +300,10 @@ class WindowPreview(Preview):
                 problem = self.find_place(start.errors()[:1])
                 self.drop(page, engine)
                 raise Broken(problem)
-        if keeper and not (isinstance(keeper.item, QtQuick.QQuickItem) and hasattr(keeper.item, "restored")):
+        # A function with this name, or a signal with a value, cannot tell that the state is there.
+        if keeper and not (isinstance(keeper.item, QtQuick.QQuickItem) and keeper.item.metaObject().indexOfSignal("restored()") >= 0):
             self.drop(page, engine)
-            raise Broken(describe("The state keeper must be an `Item` with `signal restored()`.", self.config.keeper))
+            raise Broken(describe(NO_KEEPER, self.config.keeper))
         if not isinstance(page.item, (QtQuick.QQuickItem, QtQuick.QQuickWindow)):
             self.drop(page, engine)
             raise Broken(self.find_problem(str(self.config.entry), "The root object of the app must be an item or a window."))

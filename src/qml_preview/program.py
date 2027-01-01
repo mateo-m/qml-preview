@@ -14,7 +14,7 @@ from . import qt
 from .build import NO_CONSOLE
 from .debugger import Debugger
 from .hot import SCRIPTS, Cold
-from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
+from .preview import LATE, NO_KEEPER, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, Signal, wait
 from .window import RESTORE_LIMIT, Cover, create_window, read_texts
@@ -129,7 +129,7 @@ class ProgramPreview(Preview):
             self.ask("setPlace", place if size == self.own_size else place | size)
         self.own_size = size
         if self.config.keeper:
-            self.ask("keep", f"qrc{OURS}keeper/{self.config.keeper.name}")
+            self.ask("keep", f"qrc{OURS}keeper/{self.config.keeper.name}", NO_KEEPER)
             if self.state:
                 self.limit.setRemainingTime(RESTORE_LIMIT)
                 self.ask_keeper("restore", self.state)

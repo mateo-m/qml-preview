@@ -37,6 +37,10 @@ LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", 
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
 # These take the first values of a new object: `createObject(parent, { width: 5 })`.
 CREATORS = {"createObject", "incubateObject", "push", "replace", "setInitialProperties", "setSource"}
+# Numbers that Qt gives.
+NUMBERS = {"count", "currentIndex", "index", "length"}
+# How a list, an object without functions of Qt, and the answer of a server start.
+DATA = {"[", "{", "JSON"}
 # The functions of Qt itself and of JavaScript belong to these.
 CONSTANT = {"Array", "Date", "Infinity", "JSON", "Math", "NaN", "Number", "Object", "Promise", "Qt", "String", "Symbol"}
 
@@ -75,6 +79,12 @@ class Region:
     # The names that it declares, and those in the objects that it makes: `{ width: 5 }`.
     locals: set = field(default_factory=set)
     keys: set = field(default_factory=set)
+    # How each value starts that it gives to a name.
+    starts: dict = field(default_factory=dict)
+    # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
+    lookups: set = field(default_factory=set)
+    # Those of them that can find a function of the app: `root[key]` and `a.b[key]()`.
+    finds: set = field(default_factory=set)
     # Whether it does more than to give a value.
     has_effect: bool = False
 
@@ -147,6 +157,7 @@ class Reader:
         for at in range(1, len(self.tokens) - 1):
             if self.tokens[at].text == "=":
                 self.values[self.tokens[at - 1].text].add(self.tokens[at + 1].text)
+        region.starts = self.values
         for word in re.findall(r"[\w$]+", params):
             self.places[word].append((0, len(self.tokens)))
         for at in range(len(self.tokens)):
@@ -190,9 +201,57 @@ class Reader:
             end = self.pairs.get(end, end) + 1
         return self.text(end) == "," and self.text(end + 1)[:1] in ('"', "'", "`")
 
+    def is_number(self, at, end):
+        """Whether the code there gives a number. A list has only its items under one."""
+        words, signs = [], set()
+        while at < end:
+            if self.tokens[at].kind == "text":
+                return False
+            if self.tokens[at].kind == "sign":
+                signs.add(self.tokens[at].text)
+            elif self.text(at + 1) not in (".", "?."):
+                words.append(at)
+            at = self.pairs.get(at, at) + 1
+        if not signs <= {"(", "+", "-", "*", "/", "%", ".", "?.", "++", "--"}:
+            return False
+        return bool(signs & {"-", "*", "/", "%", "++", "--"}) and "+" not in signs or bool(words) and all(
+            self.tokens[word].kind == "number" or self.text(word) in NUMBERS or self.is_local(word) and self.is_counter(self.text(word)) for word in words)
+
+    def is_counter(self, name):
+        return any(token.text == name and {self.text(at - 1), self.text(at + 1)} & {"++", "--"} for at, token in enumerate(self.tokens))
+
+    def read_lookup(self, at):
+        """Reads `a.b[key]`, with its bracket at `at`."""
+        end, last = self.pairs.get(at, at), at - 1
+        if end == at + 2 and self.tokens[at + 1].text[0] in "\"'" or self.is_number(at + 1, end):
+            return
+        if self.text(last) == "?.":
+            last -= 1
+        # `rows[0][key]` and `({ a: 1 })[key]`
+        while self.text(last) == "]" and self.pairs[last] and self.tokens[self.pairs[last] - 1].ends_expression:
+            last = self.pairs[last] - 1
+        if self.text(last) in ("]", "}") or self.text(last) == ")" and self.text(self.pairs.get(last, 0) + 1) in ("{", "["):
+            return
+        name, is_member = self.text(last), self.is_member(last)
+        is_word = self.tokens[last].kind == "word"
+        if name in ("arguments", "model", "modelData") or self.is_own(last) or is_word and not is_member and self.is_data(name, last):
+            return
+        # Another value of this code can be anything.
+        name = name if is_word and (is_member or not self.is_local(last)) else ""
+        self.region.lookups.add(name)
+        is_object = not is_member and (name in ("this", "parent") or name in self.doc.ids or name[:1].isupper() and name not in CONSTANT)
+        if is_object or self.text(end + 1) == "(":
+            self.region.finds.add(name)
+
+    def is_data(self, name, at):
+        """Whether all the values that this code gives to its own name are data."""
+        return self.is_local(at) and bool(self.values.get(name)) and self.values[name] <= DATA
+
     def read(self, at):
         region, token = self.region, self.tokens[at]
         name, before, after = token.text, self.text(at - 1), self.text(at + 1)
+        if name == "[" and at and (self.tokens[at - 1].ends_expression or before == "?."):
+            self.read_lookup(at)
         if token.kind == "sign":
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
@@ -228,8 +287,29 @@ class Reader:
         if name == "replace" and is_member and self.is_text_change(at + 1):
             return
         region.calls.add(name)
+        if name == "eval":
+            region.lookups.add("")
+            region.finds.add("")
         if name in CHANGERS or name == "getContext" and self.text(at + 2)[1:-1] != "2d":
             region.has_effect = True
+
+
+def find_data(docs):
+    """The names that only ever have a list or a plain object, thus nothing with functions of the app."""
+    starts, own = defaultdict(set), set()
+    for doc in docs.values():
+        for region in list_regions(doc):
+            for name, words in region.starts.items():
+                starts[name] |= words
+            if region.kind == "script":
+                own |= region.locals
+        for node in doc.nodes:
+            own |= node.declared.keys()
+            for name, value in node.values.items():
+                words = value.text.strip("(); \n\t")
+                is_plain = not value.is_block and (words[:1], words[-1:]) in (("[", "]"), ("{", "}"))
+                starts[name].add(words[0] if is_plain else "")
+    return {name for name in own if starts[name] and starts[name] <= DATA}
 
 
 def read_regions(doc):
@@ -290,6 +370,7 @@ class Traces:
         self.effects = {name for name, parts in self.functions.items() if any(self.does_more(part) for part in parts)}
         while more := {name for name, parts in self.functions.items() if name not in self.effects and any(part.words & self.effects for part in parts)}:
             self.effects |= more
+        self.data = find_data(docs)
         # The names of functions that can run for code that runs on its own.
         self.tracked, new = set(), set()
         for region in regions:
@@ -297,11 +378,28 @@ class Traces:
                 new |= region.calls
             elif self.runs_alone(region):
                 new |= region.words
+            if region.kind == "script" or region.kind == "handler" and self.runs_alone(region):
+                new |= self.find_hidden(region)
         while new := new & self.functions.keys() - self.tracked:
             self.tracked |= new
             new = {word for name in new for part in self.functions[name] for word in part.words}
         # The objects with code that runs on its own.
         self.owners = {region.node for region in regions if region.node and self.runs_alone(region)}
+
+    def is_unclear(self, names):
+        return not names <= self.data
+
+    def find_hidden(self, region):
+        """The functions that the code can find by a name that it puts together, also through the functions that it calls."""
+        found, todo = set(), [region]
+        while todo:
+            part = todo.pop()
+            if self.is_unclear(part.finds):
+                return {*self.functions}
+            new = part.words & self.functions.keys() - found
+            found |= new
+            todo += [function for name in new for function in self.functions[name]]
+        return set()
 
     def does_more(self, region):
         return region.has_effect or any(name not in PURE and name not in CHANGERS and name not in LOOKUPS and name not in self.functions for name in region.calls)
@@ -317,6 +415,10 @@ class Traces:
         if region.kind == "handler":
             return not region.name.startswith("Keys.") and (read_signal(region.name) not in USER_SIGNALS or read_signal(region.name) in self.calls)
         return region.kind == "binding" and self.has_effect(region)
+
+    def list_keys(self, name, key):
+        """The keys of a function that a binding can use. With a "!", a binding must not run it a second time."""
+        return [key] if name not in self.effects else [] if name in self.tracked else [f"!{key}"]
 
     def list_calls(self, file, doc, names):
         """Our calls in the code of a file, as the arguments of `Text.wrap`."""
@@ -344,7 +446,7 @@ def wrap_start(region, words):
     if region.function and region.function.is_expression:
         yield value.start, value.end, f"({words}, ", ")"
     elif region.function:
-        yield value.start, None, f" {words};", ""
+        yield value.body, None, f" {words};", ""
     elif value.is_block:
         yield value.start + 1, None, f" {words};", ""
     elif value.is_statement:

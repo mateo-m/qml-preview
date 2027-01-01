@@ -17,6 +17,7 @@ from .qt import QtCore
 # In the message of an update that failed in a component that came late.
 LATE = "qml-preview: "
 NOTHING_OPEN = "No version of the app is open"
+NO_KEEPER = "The state keeper must be an `Item` with `signal restored()`."
 
 # Qt 5.15 cannot compile such a file alone, and then also refuses it to the files that use it.
 SINGLETON = re.compile(rb"^\s*pragma\s+Singleton\b;?", re.MULTILINE)
@@ -177,12 +178,17 @@ class Preview(QtCore.QObject):
         try:
             self.load()
         except Broken:
-            # The open app still is the version of `hot`. A new font needs another folder, thus the old one is gone.
             if self.is_loaded() and self.hot.running == hot.running:
+                # The open app still is the version of `hot`, and can read its other files later.
+                put_back(self.hot.before)
                 self.hot = hot
+            else:
+                # A new font needs another folder, and the fonts of the open app are gone.
+                self.is_torn = True
             self.keeper_text = self.opened_keeper
             raise
-        self.hot.is_open, self.is_torn, self.opened_keeper = True, False, self.keeper_text
+        self.hot.finish()
+        self.is_torn, self.opened_keeper = False, self.keeper_text
 
     def update(self, before):
         """Change the open app, or give the reason why it must open again."""

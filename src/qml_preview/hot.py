@@ -24,7 +24,7 @@ from pathlib import Path
 from shutil import copyfile, rmtree
 from zlib import crc32
 
-from .conflict import LOOKS, Cold, Files, overlap
+from .conflict import Cold, Files, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -56,8 +56,9 @@ START = "Component.onCompleted"
 NOT_MOVABLE = {"arguments", "await", "eval", "super", "this", "yield"}
 # Each version numbers its new objects from its own number times this one. No file has so many objects.
 PARTS = 10_000_000
-# What keeps the work of a person.
-INPUT = re.compile(r"CheckBox|ComboBox|RadioButton|Slider|SpinBox|Switch|Text(?:Area|Edit|Field|Input)")
+# What looks the same in each new start. Each other object can keep something that a person did.
+STILL = {"BorderImage", "Column", "ColumnLayout", "Flow", "Gradient", "GradientStop", "Grid", "GridLayout", "Image", "Item", "Label", "Rectangle", "Rotation",
+         "Row", "RowLayout", "Scale", "Text", "Translate"}
 # What Qt computes from the other values.
 SIZES = {"childrenRect", "contentHeight", "contentWidth", "height", "implicitHeight", "implicitWidth", "lineCount", "paintedHeight", "paintedWidth", "truncated",
          "width", "x", "y"}
@@ -136,7 +137,7 @@ def add_marks(doc, file, version, traces, top=None):
             if function.is_expression:
                 text.wrap(function.start, function.end, f"{{ if ({word}) return {call}; return (", "); }")
             else:
-                text.wrap(function.start, None, f" if ({word}) return {call};")
+                text.wrap(function.body, None, f" if ({word}) return {call};")
         elif function or name in node.declared and not value.has_result:
             # A change of it needs a new start.
             return
@@ -169,9 +170,8 @@ def add_marks(doc, file, version, traces, top=None):
         for name, function in node.functions.items():
             if can_replace(function):
                 word = f"{code}.{make_key(node, name)}"
-                text.wrap(function.start, None, f" if ({word}) return {word}.apply(this, arguments);")
-                if name not in traces.effects:
-                    unit["keys"].append(make_key(node, name))
+                text.wrap(function.body, None, f" if ({word}) return {word}.apply(this, arguments);")
+                unit["keys"] += traces.list_keys(name, make_key(node, name))
         # Code can hear or read the `enabled` of the others.
         if read_type(node) in ("Behavior", "Transition") and not node.id and "onEnabledChanged" not in node.values:
             # After a new start, a value has no old one to move from.
@@ -191,7 +191,7 @@ def add_marks(doc, file, version, traces, top=None):
             elif start.function and start.function.is_expression:
                 text.wrap(start.function.start, start.function.end, f"{{ {words} return (", "); }")
             elif start.function:
-                text.wrap(start.function.start, None, f" {words}")
+                text.wrap(start.function.body, None, f" {words}")
             elif start.is_block:
                 text.wrap(start.start + 1, None, f" {words}")
             elif start.is_statement:
@@ -213,20 +213,21 @@ def add_script_marks(doc, file, version, traces):
     code, functions = names.script, [name for name, function in doc.functions.items() if can_replace(function)]
     for name in functions:
         word = f"{code}.{make_script_key(name)}"
-        text.wrap(doc.functions[name].start, None, f" if ({code} && {word}) return {word}.apply(this, arguments);")
+        text.wrap(doc.functions[name].body, None, f" if ({code} && {word}) return {word}.apply(this, arguments);")
     for call in traces.list_calls(file, doc, names):
         text.wrap(*call)
-    keys = json.dumps([make_script_key(name) for name in functions if name not in traces.effects])
+    keys = json.dumps([key for name in functions for key in traces.list_keys(name, make_script_key(name))])
     # The engine of a `WorkerScript` does not have `runtime.js`.
     idle = "{ isIdle: true, openScript: function () {}, enter: function () {} }"
     return text.write() + (f"\nfunction {code}_() {{ return JSON.qmlPreview || (JSON.qmlPreview = {idle}); }}\n"
                            f"var {code} = {code}_().openScript({json.dumps(file)}, {keys}, {version}, function (_qt) {{ return eval(_qt); }});\n")
 
 
-def align(old, new, place, holds_input):
+def align(old, new, place, can_mix):
     """Pairs of an old and a new object, in the new order. One of the two is None for a deleted or an added object.
 
     Each of them has its words. Two objects without a change belong together only where no other pairs are possible.
+    `can_mix(before, after)` tells whether a wrong pair could show.
     """
     if len(old) == len(new):
         changed = [(before, after) for before, after in zip(old, new, strict=True) if before[1] != after[1]]
@@ -237,7 +238,7 @@ def align(old, new, place, holds_input):
         for at, words in enumerate(now if len(changed) > 1 else ()):
             distances = [((old_words - words) + (words - old_words)).total() for old_words in was]
             others = min(distances[:at] + distances[at + 1:])
-            if others < distances[at] or others == distances[at] and holds_input(changed[at][0][0]):
+            if others < distances[at] or others == distances[at] and can_mix(changed[at][0][0], changed[at][1][0]):
                 raise Cold(f"objects of {place} can have changed their order")
         return [(before[0], after[0]) for before, after in zip(old, new, strict=True)]
     size = min(len(old), len(new))
@@ -378,7 +379,16 @@ class Comparison:
 
     def align(self, old, new, parent):
         return align(*([(node, doc.read_words(node.start, node.end)) for node in nodes] for doc, nodes in ((self.old, old), (self.new, new))),
-                     self.find_place(parent), lambda node: any(INPUT.fullmatch(read_type(part)) for part in self.was.files.walk(node)))
+                     self.find_place(parent), self.can_mix)
+
+    def can_mix(self, old, new):
+        """Whether an object can have something of a person, and nothing tells which of its neighbors it is now."""
+        ids = {node.id for node in old.walk()} - {""}
+        if ids and ids == {node.id for node in new.walk()} - {""}:
+            return False
+        files = self.was.files
+        return any(part.id or part.functions or read_type(part) not in STILL | files.roots.keys() or any(map(is_handler, part.values))
+                   or any("readonly" not in header for header in part.declared.values()) for part in files.walk(old))
 
     def pair_children(self, old, new):
         pairs, later = self.align(old.children, new.children, new), []
@@ -536,7 +546,21 @@ class Comparison:
             text = f"QmlPreview.QtObject {{ property var part: {part} }}"
         text = f"{self.write_imports()}{chr(10) * (self.new.find_line(new.start) - 1)}{text}"
         self.add(new, "make", self.new.find_names(new.start, new.end), name=name, made=new.uid, text=text, file=self.file.rpartition("/")[2], drop=drop, before=[*later], after=[*earlier],
-                 scopes=[] if name else [*self.list_scopes(new)], **self.names.place(parent))
+                 scopes=[] if name else [*self.list_scopes(new)], known=[] if name else [*self.list_known(new)], **self.names.place(parent))
+
+    def list_known(self, new):
+        """Files that Qt can read only when all the types of a new part are of the app or of Qt. A type of another module can need a value that we cannot see."""
+        files, types = self.now.files, defaultdict(set)
+        for node in files.walk(new):
+            # `Parts.Card` can be a file of the app, and `Kit.Card` cannot.
+            if "." in node.type or node.type not in files.roots:
+                types[files.files[node]].add(node.type)
+        for file, names in types.items():
+            lines = read_imports(files.docs[file])
+            own = [line for line in lines if re.match(r"import\s+(?:[\"']|Qt|fbx\.)", line)]
+            if len(own) < len(lines):
+                parts = [f"property QmlPreview.Component _q{at}: QmlPreview.Component {{ {name} {{}} }}" for at, name in enumerate(sorted(names))]
+                yield file.rpartition("/")[2], f"import QtQml 2.15 as QmlPreview; {' '.join(own)} QmlPreview.QtObject {{ {' '.join(parts)} }}"
 
     def list_scopes(self, top):
         """The ids outside a new part that the code of each of its objects uses, and the other names.
@@ -556,27 +580,38 @@ class Comparison:
 
     def list_readers(self):
         """The code that can use a changed value, also through bindings and functions. An object that comes after the update first has the old one."""
-        names = {"children", "data"} | SIZES if any(job["do"] == "make" for job in self.jobs) else set()
-        names |= {job["path"].partition(".")[0] if job["do"] == "set" else job["trace"].partition("@")[0] for job in self.jobs if job["do"] != "make"}
-        regions = [(file, region, region.name.partition(".")[0], region.name.rpartition(".")[2]) for file, doc in self.now.docs.items() for region in list_regions(doc)]
-        own = {name for doc in self.now.docs.values() for node in doc.nodes for name in (*node.declared, *node.functions)} | {name for doc in self.now.docs.values() for name in doc.functions}
-        more = names
-        while more:
-            if more - LOOKS - own:
-                names |= SIZES
-            more = {name for _, region, *parts in regions if region.kind in ("binding", "function") and region.words & names for name in parts} - names
-            names |= more
+        nodes, files, traces = {node.uid: node for node in self.new.nodes}, self.now.files, self.now.traces
+        names, todo = set(), []
+        for job in self.jobs:
+            if job["do"] == "make":
+                names |= {"children", "data"} | SIZES
+            elif job["do"] == "set":
+                todo.append((nodes[job["uid"]], job["path"]))
+            else:
+                names.add(job["trace"].partition("@")[0])
+        regions = [(file, region) for file, doc in self.now.docs.items() for region in list_regions(doc)]
+
+        def is_read(region):
+            return bool(region.words & names) or traces.is_unclear(region.lookups)
+
+        bindings = [region for _, region in regions if region.kind in ("binding", "function")]
+        while True:
+            for node, name in todo:
+                names |= {name.partition(".")[0], name.rpartition(".")[2]}
+                if files.can_resize(node, name.partition(".")[0]):
+                    names |= SIZES
+            todo = [(region.node, region.name) for region in bindings if is_read(region)]
+            bindings = [region for region in bindings if not is_read(region)]
+            if not todo:
+                break
         signals = {f"on{name[0].upper()}{name[1:]}Changed" for name in names if name}
-        for file, region, _, name in regions:
-            if region.kind in ("function", "handler") and (region.words & names or name in signals):
+        for file, region in regions:
+            if region.kind in ("function", "handler") and (is_read(region) or region.name.rpartition(".")[2] in signals):
                 yield Names(file, 0).trace(region.node, region.name)
 
     def write_imports(self):
         """All the imports in one line."""
-        tokens = self.new.tokens[:len(self.new.head)]
-        starts = [at for at, token in enumerate(tokens) if token.is_on_new_line or tokens[at - 1].text == ";"] + [len(tokens)]
-        lines = [self.new.text[tokens[first].start:tokens[end - 1].end].rstrip(";") for first, end in pairwise(starts)]
-        return "import QtQml 2.15 as QmlPreview; " + "".join(f"{line}; " for line in lines if not line.startswith("pragma"))
+        return "import QtQml 2.15 as QmlPreview; " + "".join(f"{line} " for line in read_imports(self.new))
 
 
 class Hot:
@@ -591,6 +626,8 @@ class Hot:
         self.hidden = set()
         # Whether the app that runs came from the files in `running`.
         self.is_open = False
+        # What the last `prepare` changed in `running`, for an app that stays when its next version does not start.
+        self.before = {}
 
     def copy(self):
         other = copy(self)
@@ -602,18 +639,16 @@ class Hot:
 
     def prepare(self):
         """Write all the files for a new start of the app. The time of a file tells Qt whether it is still correct."""
-        self.is_open, self.version, self.hidden, names = False, 0, set(), self.list_names()
+        self.is_open, self.version, self.hidden, self.before, names = False, 0, set(), {}, self.list_names()
         has_new_font = any((self.running / name).is_file() and not cmp(self.folder / name, self.running / name)
                            for name in names if name.endswith(FONTS))
         if has_new_font:
             self.has_new_font = True
             # Qt reads the font at an address one time.
             self.running = self.running.with_name(str(int(self.running.name) + 1))
-        for old in [*self.running.parent.glob("*")]:
-            if old != self.running:
-                rmtree(old, ignore_errors=True)
         for file in [*self.running.rglob("*")]:
             if file.is_file() and file.relative_to(self.running).as_posix() not in names:
+                self.before[file] = file.read_bytes()
                 file.unlink()
         self.docs, self.unreadable = {name: doc for name, doc in self.docs.items() if name in names}, set()
         for name in names:
@@ -629,11 +664,19 @@ class Hot:
             data = self.mark(name).encode() if name.endswith((".qml", *SCRIPTS)) else None
             if target.is_file() and (cmp(source, target) if data is None else target.read_bytes() == data):
                 continue
+            self.before[target] = target.read_bytes() if target.is_file() else None
             target.parent.mkdir(parents=True, exist_ok=True)
             if data is None:
                 copyfile(source, target)
             else:
                 target.write_bytes(data)
+
+    def finish(self):
+        """The app runs with the files of the last `prepare`."""
+        self.is_open, self.before = True, {}
+        for old in [*self.running.parent.glob("*")]:
+            if old != self.running:
+                rmtree(old, ignore_errors=True)
 
     def mark(self, name):
         if name in self.unreadable or name in self.plain:
@@ -648,6 +691,7 @@ class Hot:
         if name in self.plain or not (self.folder / name).is_file() or not name.endswith((".qml", *SCRIPTS)):
             return False
         self.plain.add(name)
+        self.before.setdefault(self.running / name, (self.running / name).read_bytes())
         copyfile(self.folder / name, self.running / name)
         return True
 
@@ -733,6 +777,13 @@ class Hot:
         path = self.folder / file
         lines = [line.split() for line in (path.parent / "qmldir").read_text("utf-8").splitlines()] if (path.parent / "qmldir").is_file() else []
         return {path.stem, *(words[-3] if len(words) > 2 else words[0] for words in lines if words and words[-1] == path.name)}
+
+
+def read_imports(doc):
+    tokens = doc.tokens[:len(doc.head)]
+    starts = [at for at, token in enumerate(tokens) if token.is_on_new_line or tokens[at - 1].text == ";"] + [len(tokens)]
+    lines = [doc.text[tokens[first].start:tokens[end - 1].end].rstrip(";") for first, end in pairwise(starts)]
+    return [f"{line};" for line in lines if not line.startswith("pragma")]
 
 
 def list_wide_ids(nodes):

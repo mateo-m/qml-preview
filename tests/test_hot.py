@@ -371,6 +371,17 @@ def write_app(app, body, files):
      "children[0].text", "zna,zda", HOT, {}),
     ("Item { property int n; function label(name) { return name + 'b' + (++n) } property var make: label; Text { text: make('a') } }", [("'b'", "'z'")],
      "children[0].text", "az1", "label ran already", {}),
+    # Functions that the app finds by a name that it computes.
+    ("Item { id: root; property int n; function money(x) { n++; return x + 'old' } property string key: 'money'; Text { text: root[key](10) } }",
+     [("'old'", "'new'")], "[children[0].text, n].join()", "10new,1", "a value cannot change: Error: a binding ran money() already", {}),
+    ("Item { id: root; property int n; function money(x) { n++; return x + 'old' } property string key: 'money'; Text { text: [1].map(root[key]).join() } }",
+     [("'old'", "'new'")], "[children[0].text, n].join()", "1new,1", "a value cannot change: Error: a binding ran money() already", {}),
+    ("import 'lib.js' as Lib\nItem { property string key: 'money'; Text { text: Lib[key](1) } }", [("'old'", "'new'")], "children[0].text", "1new1",
+     "a value cannot change: Error: a binding ran money() already", {"lib.js": "var n = 0;\nfunction money(x) { return x + 'old' + (++n) }\n"}),
+    ("Item { id: root; property int n; function money(x) { n++; return x + 'old' } property string key: 'money'; property string got; Component.onCompleted: got = root[key](1); z: 1 }",
+     [("'old'", "'new'")], "[got, n].join()", "1new,1", "money ran already", {}),
+    ("Item { id: root; function money(x) { return x + 'old' } property string key: 'money'; Text { text: root[key](10) } }",
+     [("'old'", "'new'")], "children[0].text", "10new", HOT, {}),
     # The parent hides it, thus it reads as false.
     ("Item { Item { visible: false; Text { visible: false; text: 'A' } } }", [("false; text", "true; text")],
      "(children[0].visible = true, children[0].children[0].visible)", True, HOT, {}),
@@ -424,6 +435,15 @@ def test_our_additions_run_no_code_of_the_app_a_second_time(app, code, value):
     write_app(app, f"Item {{ property int runs; property int seen; function read() {{ {code} }} Component.onCompleted: read() }}", {})
     with open_hidden(app.folder) as check:
         assert check.evaluate("seen") == value
+
+
+@pytest.mark.parametrize("words", ['"use strict";', "'use strict'\n", '"other"; "use strict";'])
+@pytest.mark.parametrize("code", ["return String((function() { return this })() === undefined)", "try { nowhere = 1; return 'made' } catch (error) { return 'true' }"])
+def test_a_strict_function_stays_strict(app, words, code):
+    strict = f"function check() {{ {words} {code} }}"
+    write_app(app, f"import 'lib.js' as Lib\nItem {{ {strict}\nproperty string seen: [check(), Lib.check()].join() }}", {"lib.js": f".pragma library\n{strict}\n"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("seen") == "true,true"
 
 
 def test_a_picture_that_changes_keeps_the_bindings_of_its_image(app):
@@ -506,6 +526,26 @@ def test_a_failed_save_leaves_nothing_in_the_open_app(app, old, new, stays):
         assert check.evaluate("draft.text") == ("Ana" if stays else "")
 
 
+def test_a_failed_save_does_not_reach_the_saved_values(app, tmp_path):
+    """The title sets the draft, thus it must not change before the whole save is good."""
+    write_app(app, "import Kit 1.0 as Kit\nimport fbx.application 1.0\nItem { property string title: 'old'; "
+              "Settings { id: kept; property string draft } onTitleChanged: kept.draft = title; Text { text: kept.draft } Item {} }", {})
+    app.write("modules/Kit/qmldir", "module Kit\nBadge 1.0 Badge.qml\n")
+    app.write("modules/Kit/Badge.qml", "import QtQuick 2.15\nText { required property string name }")
+    app.configure(imports=["modules"])
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.evaluate("kept.draft = 'Ana'")
+        good = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", good.replace("'old'", "'bad'").replace("Item {} }", "Item { Kit.Badge {} } }"))
+        check.wait_until(lambda: check.problem, "No card")
+        assert check.evaluate("[title, kept.draft].join()") == "old,Ana"
+        app.write("app/main.qml", good)
+        check.wait_until(lambda: not check.problem, "The card stays")
+        assert check.evaluate("[title, kept.draft].join()") == "old,Ana"
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        assert check.sees("Ana")
+
+
 def test_the_objects_of_the_app_are_made_one_time(app):
     class Ticket(QtCore.QObject):
         made = 0
@@ -557,18 +597,20 @@ def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app, c
 
 
 @pytest.mark.parametrize("code", [
+    "property string key: 'text'; property int size: this[key].length; onSizeChanged: if (!first) first = size",
     "onWidthChanged: if (!first) first = width",
     "Connections { target: label; function onImplicitWidthChanged() { if (!label.first) label.first = label.implicitWidth } }",
     "property real size: this['implicitWidth']; onSizeChanged: if (!first) first = size",
 ])
 def test_a_late_page_that_measures_its_text(app, code):
-    write_app(app, f"Item {{ Loader {{ id: late; active: false; sourceComponent: Component {{ Text {{ id: label; property real first; text: 'abc'; {code} }} }} }} }}", {})
+    # The `text` of another object has nothing to do with the size.
+    write_app(app, f"Item {{ Item {{ property string text: 'side' }} Loader {{ id: late; active: false; sourceComponent: Component {{ Text {{ id: label; property real first; text: 'abc'; {code} }} }} }} }}", {})
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", "'abc'", "'a longer text'") == HOT
         check.evaluate("late.active = true")
         check.wait_until(lambda: check.updates[-1].endswith("ran with an old value"), "The page keeps the old size")
         check.evaluate("late.active = true")
-        assert check.evaluate("late.item.first === late.item.width")
+        assert check.evaluate("late.item.first === (late.item.size || late.item.width)")
 
 
 def test_rows_that_come_after_an_update_need_no_new_start(app):
@@ -617,6 +659,18 @@ def test_state_never_goes_to_another_object(app, body, old, new, before, words, 
         check.evaluate(before)
         assert save(check, app, "main.qml", old, new).startswith(done)
         assert check.evaluate(words) == value
+
+
+@pytest.mark.parametrize("kind", ["CheckDelegate", "SwitchDelegate", "RadioDelegate", "CheckBox", "Button"])
+def test_controls_that_changed_places_do_not_swap_their_state(app, kind):
+    write_app(app, f"import QtQuick.Controls 2.15\nColumn {{ {kind} {{ text: 'Mail'; checkable: true; autoExclusive: false }} {kind} {{ text: 'Chat'; checkable: true; autoExclusive: false }} }}", {})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[0].checked = true")
+        text = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", text.replace("'Mail'", "'-'").replace("'Chat'", "'Mail!'").replace("'-'", "'Chat!'"))
+        check.wait_until(lambda: len(check.updates) > 1, "No answer")
+        assert check.updates[-1] == "opened again: objects of main.qml:3 can have changed their order"
+        assert check.evaluate("[children[0].checked, children[1].checked].join()") == "false,false"
 
 
 def test_a_save_that_is_half_wrong_changes_nothing_hot(app):

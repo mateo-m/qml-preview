@@ -105,6 +105,10 @@ def test_a_state_keeper_that_cannot_start_leaves_the_last_one(small):
         app.change("preview/State.qml", "function read", "signal restored(); function read")
         check.wait_until(lambda: not check.problem, "The card stays", 10)
         assert check.evaluate("draft") == "Ana"
+        app.change("preview/State.qml", "Item {", "QtObject {")
+        check.wait_until(lambda: check.problem and not check.preview.is_busy, "No card", 10)
+        assert check.problem["message"] == "The state keeper must be an `Item` with `signal restored()`."
+        assert check.evaluate("draft") == "Ana"
 
 
 def test_a_program_that_opens_again_twice_still_gets_its_state_back(small):

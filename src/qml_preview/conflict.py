@@ -137,6 +137,12 @@ class Files:
             return any(read_type(part) in PICTURE_TYPES for part in parts)
         return first in SAFE
 
+    def can_resize(self, node, name):
+        """Whether a value of an object can change a size. A property of the app itself only does so through a binding."""
+        if not node or name in LOOKS:
+            return False
+        return not any(name in part.functions or "alias" not in part.declared.get(name, "alias") for part in (node, *self.list_bases(node)))
+
     def list_origins(self, node, name, seen):
         """The same value in the files of its types, also where an alias there stands for it: each object, and the path."""
         for part in [node, *self.list_bases(node)]:

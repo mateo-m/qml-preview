@@ -59,9 +59,9 @@ function press(page, key) {
 	shared.keys.event.keyClick(key, Qt.NoModifier, -1);
 }
 
-function keep(page, url) {
+function keep(page, url, problem) {
 	shared.keeper = create(url, findScreen(page), { app: page });
-	if (!shared.keeper.restored) throw "The state keeper must be an `Item` with `signal restored()`.";
+	if (!isItem(shared.keeper) || !shared.keeper.restored || !shared.keeper.restored.connect) throw problem;
 	shared.keeper.restored.connect(function () { shared.isRestored = true; });
 }
 
@@ -99,21 +99,31 @@ var scripts = {};
 var counts = {};
 // The names in `counts` whose code changed.
 var changed = [];
+// While the bindings of changed code run again, the function that one of them must not run again.
+var isCounting = false;
+var refused = "";
 var still = isFirst && makeCount();
 
 function makeCount() {
 	return create(Qt.resolvedUrl("Count.qml"));
 }
 
-// The new code of a component or a script. `run` runs code as if it stood in the file.
+// The new code of a component or a script. `run` runs code as if it stood in the file. A name with a "!" does more than to give a value.
 function makeCodes(file, names, version, run) {
 	var made = {};
 	var codes = { file: file, version: version, run: run, made: made, start: clock };
 
-	names.forEach(function (name) {
+	names.forEach(function (key) {
+		var name = key.replace("!", "");
 		var word = file + " " + name;
 
-		Object.defineProperty(codes, name, { get: function () { return (counts[word] || (counts[word] = makeCount())).count, made[name]; } });
+		Object.defineProperty(codes, name, { get: function () {
+			var count = (counts[word] || (counts[word] = makeCount())).count;
+
+			if (isCounting && name !== key) throw Error(refused = "a binding ran " + name.replace(/^(f|k\d+)_/, "") + "() already");
+
+			return made[name];
+		} });
 	});
 
 	return codes;
@@ -300,6 +310,8 @@ var jobs = {
 		}
 		if (parent.contentItem && "contentX" in parent.contentItem) throw Error("a scroll view has it");
 		if (old && !isItem(old)) throw Error("only an item can go");
+		// Qt would find an error in it only after the first changes.
+		if (job.made) job.known.forEach(function (file) { readTypes(unit, file[0], file[1]); });
 		// The keeper can put these back after a new start.
 		if (update.hasKeeper && (old ? [old] : job.name ? listRows(parent) : []).some(holdsWork)) throw Error("the changed part holds the work of a person");
 
@@ -352,6 +364,11 @@ function putCode(owner, name, code) {
 	if (Object.getOwnPropertyDescriptor(owner, name) && Object.getOwnPropertyDescriptor(owner, name).get) owner.made[name] = code;
 	else owner[name] = code;
 	if (counts[word]) changed.push(word);
+}
+
+function readTypes(unit, file, text) {
+	try { Qt.createQmlObject(text, still, Qt.resolvedUrl(file)).destroy(); }
+	catch (error) { throw Error("a new part has a type of another module"); }
 }
 
 function refuseScopes(unit, job, fresh) {
@@ -469,7 +486,7 @@ function change(page, owners, all) {
 		// A new value can call a new function.
 		work.sort(function (a, b) { return a.order - b.order; }).forEach(function (job) { job.run(); });
 		owners.forEach(function (owner) { owner.version = all[all.length - 1].version; });
-		changed.splice(0).forEach(function (word) { counts[word].count++; });
+		runBindings();
 		if (page) {
 			all.forEach(function (update) { if (update.pictures.length) readPictures(page, update.pictures); });
 		}
@@ -482,6 +499,14 @@ function change(page, owners, all) {
 	}
 
 	return "";
+}
+
+function runBindings() {
+	isCounting = true;
+	refused = "";
+	changed.splice(0).forEach(function (word) { counts[word].count++; });
+	isCounting = false;
+	if (refused) throw Error(refused);
 }
 
 function lookAt(page, each) {

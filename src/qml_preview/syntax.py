@@ -16,6 +16,8 @@ REGEX = re.compile(r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/\w*")
 OPERATORS = {"await", "case", "delete", "do", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield"}
 MODIFIERS = {"default", "final", "override", "readonly", "required", "virtual"}
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
+# In a new line, these end a text before them. Another sign makes an expression of it: `"a"` and then `+ b`.
+DIRECTIVE_ENDS = {"!", "++", "--", "{", "~"}
 # These begin a statement that is no expression.
 STATEMENTS = {"do", "for", "if", "switch", "throw", "try", "while", "with"}
 
@@ -52,6 +54,8 @@ class Function:
     end: int
     # An arrow function whose body is an expression, without braces.
     is_expression: bool = False
+    # Where its first statement is, after a `"use strict"`, which only counts at the start.
+    body: int = 0
 
 
 @dataclass(eq=False)
@@ -383,8 +387,20 @@ class Parser:
             # The type of the result, or the arrow.
             self.take()
         header, start = self.slice(first), self.tokens[self.at].end
+        body = self.find_body(self.at + 1, start)
         self.skip_group()
-        return Function(name, header, params, self.tokens[first].start, start, self.tokens[self.at - 1].start)
+        return Function(name, header, params, self.tokens[first].start, start, self.tokens[self.at - 1].start, body=body)
+
+    def find_body(self, at, start):
+        while self.tokens[at].text[0] in "\"'":
+            after = self.tokens[at + 1]
+            if after.text == ";":
+                start, at = after.end, at + 2
+            elif after.is_on_new_line and (after.kind != "sign" or after.text in DIRECTIVE_ENDS) and after.text not in ("in", "instanceof"):
+                start, at = after.start, at + 1
+            else:
+                break
+        return start
 
     def read_value(self, node):
         first = self.at

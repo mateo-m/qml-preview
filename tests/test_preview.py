@@ -188,6 +188,21 @@ def make_dot(file, color):
     image.save(str(file))
 
 
+def test_a_picture_of_a_failed_save_does_not_stay(app):
+    make_dot(app.folder / "app/dot.png", "#ff0000")
+    app.write("app/main.qml", "import QtQuick 2.15\nItem { Image { id: dot } }\n")
+    app.configure(keeper=None)
+    with open_hidden(app.folder) as check:
+        app.change("app/main.qml", "Item {", "Item { required property int size;")
+        make_dot(app.folder / "app/dot.png", "#0000ff")
+        wait_for_card(check)
+        app.change("app/main.qml", " required property int size;", "")
+        make_dot(app.folder / "app/dot.png", "#ff0000")
+        check.wait_until(lambda: not check.problem, "The card stays")
+        check.evaluate("dot.source = 'dot.png'")
+        check.wait_until(lambda: read_corner(check) == "#ff0000", "The picture of the failed save", 5)
+
+
 def read_corner(check):
     file = check.preview.folder / "corner.jpg.png"
     check.take_picture(file)
@@ -246,7 +261,10 @@ def test_a_state_keeper_that_fails_does_not_hide_the_app(app, state):
         check.wait_until(lambda: not check.preview.state, "The last picture stays over the app")
 
 
-@pytest.mark.parametrize("text", ["Item { property var app }", "QtObject { property var app; signal restored() }"])
+@pytest.mark.parametrize("text", [
+    "Item { property var app }", "QtObject { property var app; signal restored() }",
+    "Item { property var app; function restored() {} }", "Item { property var app; property bool restored }", "Item { property var app; signal restored(int code) }",
+])
 def test_a_state_keeper_that_is_not_one(app, text):
     with open_hidden(app.folder) as check:
         page, good = check.page, (app.folder / "preview/State.qml").read_text()
