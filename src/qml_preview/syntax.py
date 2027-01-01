@@ -88,6 +88,8 @@ class Node:
     values: dict = field(default_factory=dict)
     # The words before the name of each property that the object declares.
     declared: dict = field(default_factory=dict)
+    # What each alias stands for. The object can also give the alias a value.
+    aliases: dict = field(default_factory=dict)
     functions: dict = field(default_factory=dict)
     # The text of its signals and enums.
     others: list = field(default_factory=list)
@@ -366,7 +368,7 @@ class Parser:
         node.declared[name] = header
         if self.peek() == ":":
             self.take()
-            node.values[name] = self.read_value(node)
+            (node.aliases if "alias" in header else node.values)[name] = self.read_value(node)
 
     def read_function(self):
         """A function with a name, or without one."""

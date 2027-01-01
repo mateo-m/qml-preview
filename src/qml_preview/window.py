@@ -159,6 +159,8 @@ class WindowPreview(Preview):
         self.window = self.frame = create_window(is_hidden)
         self.limit = QtCore.QTimer(self, singleShot=True, interval=RESTORE_LIMIT, timeout=self.uncover)
         self.store = Store(data / "saved.bin", self)
+        # The saved values from before an update.
+        self.saved = {}
         self.values = {"previewStore": self.store}
         self.import_folders = [qml_folder, stand_ins_folder, *config.imports]
         if config.has_video and config.qt == 5 and sys.platform == "win32":
@@ -212,18 +214,14 @@ class WindowPreview(Preview):
     def apply(self, job):
         # An update looks at all the items of the window. On Qt 5.15, the bindings of an item stop when an engine that saw it goes away.
         self.cover.setParentItem(None)
-        self.lost, values, is_done = "", {**self.store.values}, False
+        self.lost = ""
         try:
             reason = super().apply(job)
             # Such a binding leaves the old value, and a new start has the first one of Qt.
             if self.lost:
                 raise Cold(f"a value cannot change: {self.lost}")
-            is_done = not reason
             return reason
         finally:
-            if not is_done:
-                # The code of the app can have saved a value of the half update.
-                self.store.values = values
             self.cover.setParentItem(self.window.contentItem())
 
     def read_texts(self):
@@ -371,6 +369,11 @@ class WindowPreview(Preview):
         self.limit.start()
         self.ask_keeper(f"restore({json.dumps(self.state)})")
 
+    def keep_state(self):
+        if not self.is_held:
+            self.saved = {**self.store.values}
+        super().keep_state()
+
     def read_state(self):
         # A page that still waits for its state has none of its own yet.
         return self.ask_keeper("read()") if self.state is None else self.state
@@ -396,10 +399,17 @@ class WindowPreview(Preview):
             if part:
                 delete(part)
         self.keeper = self.page = self.engine = None
+        self.drop_half_saves()
+
+    def drop_half_saves(self):
+        """The code of the app can have saved a value of half an update, also while its page went away."""
+        if self.is_held:
+            self.store.put_back(self.saved)
 
     def close(self):
         self.live.close()
         self.limit.stop()
+        self.drop_half_saves()
         self.store.write()
         QtCore.QCoreApplication.instance().removeEventFilter(self.remote)
         self.cover_parts.close()

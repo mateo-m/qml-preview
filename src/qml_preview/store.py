@@ -55,6 +55,10 @@ class Store(QtCore.QObject):
         self.values[name] = value
         self.timer.start()
 
+    def put_back(self, values):
+        self.values = {**values}
+        self.timer.start()
+
     def write(self):
         self.timer.stop()
         self.file.parent.mkdir(parents=True, exist_ok=True)

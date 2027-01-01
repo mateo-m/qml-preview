@@ -6,6 +6,7 @@ from time import perf_counter
 
 import pytest
 
+from qml_preview import qt
 from qml_preview.check import open_hidden
 from qml_preview.hot import PARTS, Comparison, Version, add_marks, add_script_marks, read_first
 from qml_preview.qt import QtCore, QtQml, QtTest
@@ -602,9 +603,12 @@ def test_an_id_in_another_component_hides_no_writer(app, writer, other):
 
 @pytest.mark.parametrize("make", [
     """ld.setSource("Card.qml", { "title": it })""", """ld.setSource("Card.qml", { 'title': it })""", """ld.setSource("Card.qml", { title: it })""",
-    """ld.setSource("Card.qml", { ["ti" + "tle"]: it, title: it })""", """ld.setSource("Card.qml", Object.assign({}, { "title": it }))""",
+    """ld.setSource("Card.qml", { ["ti" + "tle"]: it })""", """ld.setSource("Card.qml", Object.assign({}, { "title": it }))""",
     """var given = {}; given.title = it; ld.setSource("Card.qml", given)""", """var given = {}; given["title"] = it; ld.setSource("Card.qml", given)""",
-    """card.createObject(ld, { "title": it })""",
+    """card.createObject(ld, { "title": it })""", """ld.setSource("Card.qml", ({ "title": it }))""", """var title = it; var given = { title }; ld.setSource("Card.qml", given)""",
+    """var given = {}; given["ti" + "tle"] = it; ld.setSource("Card.qml", given)""", """card.createObject(ld, { title: Qt.binding(function() { return word }) })""",
+    """card.createObject(ld).title = it""", """ld.setSource("Card.qml"); ld.item.title = Qt.binding(function() { return word })""",
+    """ld.setSource("Card.qml"); ld.item["title"] = Qt["binding"](function() { return word })""",
 ])
 def test_the_first_values_of_an_object_keep_their_bindings(app, make):
     write_app(app, "Item { property string word: 'first'; Component { id: card; Card {} } Loader { id: ld } "
@@ -612,9 +616,92 @@ def test_the_first_values_of_an_object_keep_their_bindings(app, make):
               {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
     with open_hidden(app.folder) as check:
         assert check.read_texts() == ["first"]
-        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: the code that makes the object at Card.qml:2 can set title"
+        assert save(check, app, "Card.qml", "'old'", "'new'") in [
+            f"opened again: {reason}" for reason in ("the code that makes the object at Card.qml:2 can set title", "code can give title at Card.qml:2 a binding",
+                                                     "code gives title at Card.qml:2 a binding")]
         check.evaluate("word = 'next'")
         assert check.read_texts() == ["next"]
+
+
+@pytest.mark.parametrize("call", ["push(card, %s)", "pushItem(card, %s)", "pushItems([card, %s])", "replaceCurrentItem(card, %s)"])
+def test_a_new_page_keeps_its_first_values(app, call):
+    if qt.version == 5 and not call.startswith("push("):
+        pytest.skip("Qt 6.7 has the first of these")
+    write_app(app, "import QtQuick.Controls 2.15\nItem { Component { id: card; Card {} } StackView { id: pages; "
+              f"Component.onCompleted: {call % '{ title: `mine` }'} }} }}".replace("`", "'"),
+              {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("pages.currentItem.title") == "mine"
+        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: the code that makes the object at Card.qml:2 can set title"
+        assert check.evaluate("pages.currentItem.title") == "mine"
+
+
+@pytest.mark.parametrize("code", [
+    "Component.onCompleted: label.text = Qt.binding(function() { return word })", "onWordChanged: label.text = Qt.binding(function() { return word })",
+    "property alias title: label.text; Component.onCompleted: title = Qt.binding(function() { return word })",
+    "property alias title: label.text; title: word", "title: word; property alias title: label.text", "property alias content: label; content.text: word",
+])
+def test_an_update_keeps_a_binding_from_another_place(app, code):
+    write_app(app, f"Item {{ property string word; Text {{ id: label; text: 'old' }} {code} }}", {})
+    with open_hidden(app.folder) as check:
+        check.evaluate("word = 'first'")
+        assert check.evaluate("label.text") == "first"
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.evaluate("label.text") == "next"
+
+
+@pytest.mark.parametrize("code", ["Component.onCompleted: label.text = word", "Component.onCompleted: other.height = Qt.binding(function() { return 20 })",
+                                  "width: Qt.platform.os === 'none' ? 1 : 2"])
+def test_other_code_does_not_stop_an_update(app, code):
+    write_app(app, f"Item {{ property string word: 'first'; Item {{ id: other }} Text {{ id: label; text: 'old' }} {code} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        assert check.evaluate("label.text") == "new"
+
+
+def test_a_page_that_goes_away_saves_nothing_of_half_an_update(app, tmp_path):
+    write_app(app, "import fbx.application 1.0\nItem { property string title: 'old'; property alias saved: kept.draft; "
+              "Settings { id: kept; property string draft } Component.onDestruction: kept.draft = title; Rectangle { color: 'red' } }", {})
+    good = (app.folder / "app/main.qml").read_text()
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.evaluate("title = saved = 'Ana'")
+        app.write("app/main.qml", good.replace("'old'", "'bad'").replace("'red'", "missing.color"))
+        check.wait_until(lambda: len(check.updates) == 2, "No update")
+        assert check.updates[-1].startswith("opened again: ") and "missing" in check.updates[-1]
+        check.wait_until(lambda: check.evaluate("[title, saved].join()") == "bad,Ana", "The half update stays")
+        # What a page saves while it closes for another reason, stays.
+        check.evaluate("title = 'Eva'")
+        check.press(Qt.Key_F5)
+        check.wait_until(lambda: len(check.updates) == 3, "No new start")
+        check.wait_until(lambda: check.evaluate("saved") == "Eva", "The old page saved nothing")
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.wait_until(lambda: check.evaluate("saved") == "Eva", "The saved value is gone")
+
+
+def test_ids_in_components_do_not_tell_neighbors_apart(app):
+    row = "Row { Text { text: '%s' } Loader { sourceComponent: TextInput { id: editor; width: 100; height: 20 } } }"
+    write_app(app, f"Column {{ {row % 'Name'} {row % 'City'} }}", {})
+    with open_hidden(app.folder) as check:
+        text = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", text.replace("'Name'", "'#'").replace("'City'", "'Name:'").replace("'#'", "'City:'"))
+        check.wait_until(lambda: len(check.updates) > 1, "No answer")
+        assert check.updates[-1] == "opened again: objects of main.qml:2 can have changed their order"
+
+
+@pytest.mark.parametrize("view, place", [
+    ("ListView { orientation: ListView.Horizontal; layoutDirection: Qt.RightToLeft; model: 20; delegate: Text { width: 50; text: index }", -350),
+    ("Flickable { contentWidth: 1000; leftMargin: 120; Text { text: 'wide' }", -50),
+])
+def test_a_view_that_scrolls_below_zero_keeps_its_place(app, view, place):
+    write_app(app, f"Item {{ property var view: children[0].children[0]; Item {{ {view} width: 100; height: 100 }} }} }}", {})
+    app.write("preview/State.qml", "import QtQuick 2.15\nItem { property var app; signal restored(); function read() { return String(app.view.contentX) } "
+              "function restore(text) { app.view.contentX = Number(text); restored() } }")
+    app.configure(keeper="preview/State.qml")
+    with open_hidden(app.folder) as check:
+        check.evaluate(f"view.contentX = {place}")
+        save(check, app, "main.qml", "; Item {", "; Item { property int more: 1; ")
+        assert check.evaluate("view.contentX") == place
 
 
 def test_other_first_values_do_not_stop_an_update(app):

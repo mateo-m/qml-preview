@@ -19,7 +19,7 @@ from copy import copy
 from dataclasses import dataclass
 from filecmp import cmp
 from functools import cached_property
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 from shutil import copyfile, rmtree
 from zlib import crc32
@@ -366,6 +366,8 @@ class Comparison:
             raise Cold(f"{place} is a {new.type}")
         if (old.declared, old.others, [*old.components]) != (new.declared, new.others, [*new.components]):
             raise Cold(f"{place} declares other properties, signals or components")
+        if {name: value.text for name, value in old.aliases.items()} != {name: value.text for name, value in new.aliases.items()}:
+            raise Cold(f"{place} has an alias of something else")
         if {name: function.header for name, function in old.functions.items()} != {name: function.header for name, function in new.functions.items()}:
             raise Cold(f"{place} has other functions")
         for name, component in new.components.items():
@@ -383,8 +385,9 @@ class Comparison:
 
     def can_mix(self, old, new):
         """Whether an object can have something of a person, and nothing tells which of its neighbors it is now."""
-        ids = {node.id for node in old.walk()} - {""}
-        if ids and ids == {node.id for node in new.walk()} - {""}:
+        # Another component in it can have the same ids as the one in its neighbor.
+        ids, now = (list_own_ids(top) for top in (old, new))
+        if ids and ids == now:
             return False
         files = self.was.files
         return any(part.id or part.functions or read_type(part) not in STILL | files.roots.keys() or any(map(is_handler, part.values))
@@ -803,6 +806,11 @@ def read_imports(doc):
 def list_wide_ids(nodes):
     """The ids that all of their file has, and not only one component in it."""
     return {node.id for node in nodes if node.id and not any(is_unit(part) and part.parent for part in list_around(node))}
+
+
+def list_own_ids(top):
+    """The ids in an object, without those in the components in it."""
+    return {node.id for node in top.walk() if node.id and not any(is_unit(part) for part in takewhile(lambda part: part is not top, list_around(node)))}
 
 
 def read_first(name, text):

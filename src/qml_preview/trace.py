@@ -36,7 +36,7 @@ CHANGERS = {"add", "clear", "delete", "fill", "pop", "push", "reverse", "set", "
 LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", "indexAt", "itemAt", "itemAtIndex", "mapFromGlobal", "mapFromItem",
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
 # These take the first values of a new object: `createObject(parent, { width: 5 })`.
-CREATORS = {"createObject", "incubateObject", "push", "replace", "setInitialProperties", "setSource"}
+CREATORS = {"createObject", "incubateObject", "push", "pushItem", "pushItems", "replace", "replaceCurrentItem", "setInitialProperties", "setSource"}
 # Numbers that Qt gives.
 NUMBERS = {"count", "currentIndex", "index", "length"}
 # How a list, an object without functions of Qt, and the answer of a server start.
@@ -83,6 +83,8 @@ class Region:
     sets: set = field(default_factory=set)
     # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
     gives: set = field(default_factory=set)
+    # What it gives a binding, each with the first name of its path: `card` and {"title"} for `card.title = Qt.binding(...)`. "" is any name.
+    binds: list = field(default_factory=list)
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
     # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
@@ -259,12 +261,14 @@ class Reader:
     def list_given(self, name, at):
         """The names of the first values in a call of one of `CREATORS`, with its bracket at `at`."""
         parts = [*self.split(at)]
-        if name in ("push", "replace"):
+        if name in ("push", "pushItem", "pushItems", "replace", "replaceCurrentItem"):
             # `push([page, { width: 5 }])`
             parts = parts[1:] + [part for list_at in parts[:1] if self.text(list_at) == "[" for part in [*self.split(list_at)][1:]]
         else:
             parts = parts[:1] if name == "setInitialProperties" else parts[1:2]
         for part in parts:
+            while self.text(part) == "(":
+                part += 1
             if self.text(part) != "{":
                 if self.tokens[part].kind == "word" and self.text(part) not in ("StackView", "false", "function", "null", "true", "undefined"):
                     yield ""
@@ -273,6 +277,34 @@ class Reader:
                 word = self.text(key)
                 # `{ [name]: 5 }` and `{ ...values }` do not name it.
                 yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
+
+    def read_binding(self, at):
+        """Reads each use of `Qt`, at `at`. Only its function `binding` lets code give a binding, thus one that the code hides gives any name."""
+        region, last = self.region, at - 2
+        if self.text(at + 1) in (".", "?."):
+            if self.text(at + 2) != "binding":
+                return
+        elif self.text(at - 1) == "typeof":
+            return
+        names, root = {""}, ""
+        if self.text(at + 3) == "(" and self.text(at + 1) in (".", "?."):
+            if self.text(at - 1) == "=" and last >= 0 and self.tokens[last].kind == "word":
+                path = [self.text(last)]
+                while self.is_member(last):
+                    last -= 2
+                    path.append(self.text(last))
+                # The binding in a variable or a plain object can go anywhere.
+                if self.tokens[last].kind == "word" and not self.is_own(last) and (len(path) > 1 or region.node and not self.is_local(last)):
+                    names, root = {*path}, path[-1]
+            elif self.text(at - 1) == ":" and self.text(at - 3) in ("{", ",") and self.is_given(at):
+                names = {self.text(last).strip("\"'")}
+        region.binds.append((root, names))
+
+    def is_given(self, at):
+        """Whether the code at `at` is right in the first values of a new object."""
+        around = sorted((first for first, end in self.pairs.items() if first < at < end), reverse=True)
+        outer = next((first for first in around[1:] if self.text(first) != "["), 0)
+        return bool(around) and self.text(around[0]) == "{" and self.text(outer) == "(" and self.text(outer - 1) in CREATORS
 
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""
@@ -299,6 +331,8 @@ class Reader:
         region.words.add(name)
         if name in KEYWORDS:
             return
+        if name == "Qt":
+            self.read_binding(at)
         is_member, is_call = before in (".", "?."), after == "("
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
@@ -342,6 +376,8 @@ def find_data(docs):
                 own |= region.locals
         for node in doc.nodes:
             own |= node.declared.keys()
+            for name in node.aliases:
+                starts[name].add("")
             for name, value in node.values.items():
                 words = value.text.strip("(); \n\t")
                 is_plain = not value.is_block and (words[:1], words[-1:]) in (("[", "]"), ("{", "}"))
@@ -367,7 +403,7 @@ def read_regions(doc):
             Reader(doc, region, "")
             yield region
     for node in doc.nodes:
-        for name, value in node.values.items():
+        for name, value in (*node.aliases.items(), *node.values.items()):
             if not value.nodes:
                 is_plain_handler = is_handler(name) and name not in node.declared
                 kind = ("handler" if is_plain_handler or read_type(node) in ("ScriptAction", "StateChangeScript") and name == "script"

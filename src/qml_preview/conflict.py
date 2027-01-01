@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 
-from .trace import HOLDS_COMPONENT, is_unit, list_around, list_regions, read_type
+from .trace import HOLDS_COMPONENT, find_data, is_unit, list_around, list_regions, read_type
 
 
 class Cold(Exception):
@@ -38,7 +38,7 @@ def overlap(name, other):
 
 def read_alias(node, name):
     """The id and the path that an alias stands for."""
-    target, _, path = re.sub(r"/\*.*?\*/|//[^\n]*|\s", "", node.values[name].text, flags=re.DOTALL).partition(".")
+    target, _, path = re.sub(r"/\*.*?\*/|//[^\n]*|\s", "", node.aliases[name].text, flags=re.DOTALL).partition(".")
     return target, path
 
 
@@ -104,8 +104,12 @@ class Files:
                 for name in self.names[node]:
                     self.roots[name].append(node)
         if "" in self.keys:
-            # Something else makes these values, and it can be any code of the app.
+            # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
+            self.keys |= {token.text[1:-1] for doc in docs.values() for token in doc.tokens if token.kind == "text" and token.text[1:-1].isidentifier()}
+        data = find_data(docs)
+        # The names of what code gives a binding.
+        self.bound = {name for doc in docs.values() for region in list_regions(doc) for root, names in region.binds for name in ([""] if root in data else names)}
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""
@@ -183,7 +187,8 @@ class Files:
     def refuse_conflict(self, node, name, place, seen=()):
         """A value that something else also sets can now have that other value."""
         users = [*self.list_users(node)]
-        for owner, own in [*((user, name) for user in users), *self.list_origins(node, name, set())]:
+        places = [*((user, name) for user in users), *self.list_origins(node, name, set())]
+        for owner, own in places:
             if any((target is owner or target is None) and overlap(own, path) for target, path in self.setters):
                 raise Cold(f"{name} at {place} also changes in a state, a binding or an animation")
             anchors = {path.partition(".")[2] for path in owner.values if path.startswith("anchors.")}
@@ -193,6 +198,12 @@ class Files:
             raise Cold(f"{name} at {place} can have another value where the component is used")
         if is_unit(node) and name.partition(".")[0] in self.keys:
             raise Cold(f"the code that makes the object at {place} can set {name}")
+        if seen and any(overlap(name, other) for other in node.values):
+            raise Cold(f"{name} at {place} also gets a value through an alias")
+        if "" in self.bound:
+            raise Cold(f"code can give {name} at {place} a binding")
+        if any(self.bound & {*own.split(".")} for _, own in places):
+            raise Cold(f"code gives {name} at {place} a binding")
         for owner, alias, path in self.list_aliases(node, name):
             if (owner, alias) in seen:
                 continue

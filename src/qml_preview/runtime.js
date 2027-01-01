@@ -411,8 +411,13 @@ function listRows(view) {
 }
 
 function holdsWork(item) {
-	return item.activeFocus || "cursorPosition" in item && !item.readOnly || item.contentX > 0 || item.contentY > 0
+	return item.activeFocus || "cursorPosition" in item && !item.readOnly || isScrolled(item.contentX, item.originX, item.leftMargin) || isScrolled(item.contentY, item.originY, item.topMargin)
 		|| Array.prototype.some.call(item.resources, function (part) { return part.running === true; }) || Array.prototype.some.call(item.children, holdsWork);
+}
+
+// A view with a header or a margin starts below zero. One that starts at its other end always counts as scrolled.
+function isScrolled(now, origin, margin) {
+	return now !== undefined && Math.abs(now - (origin || 0) + (margin || 0)) >= 1;
 }
 
 function findNext(earlier, others) {
