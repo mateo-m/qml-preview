@@ -1168,6 +1168,22 @@ def test_code_makes_a_component_of_a_file_with_another_kind_of_name(app, name):
 PAGE = FIRST_VALUE.partition("\n")[2]
 
 
+@pytest.mark.parametrize("line", [
+    f"Item {{ Component {{ id: page\n{PAGE} }} signal go(); onGo: page.createObject(root) }}",
+    f"Item {{ Component {{ id: page\n{PAGE} }} function go() {{ stack.push(page) }} }}",
+    f"Item {{ property Component page: {PAGE}\nfunction go() {{ stack.push(page) }} }}",
+    f"Item {{ Loader {{ id: pane\nactive: false\nsourceComponent: {PAGE} }} function go() {{ stack.push(pane.sourceComponent) }} }}"])
+@pytest.mark.parametrize("edit", [("text: title", "property int size: 1\ntext: 'new'"), ("Item {", "Item { property int size: 1;")])
+def test_an_open_page_from_an_item_that_is_made_again_gets_the_change(app, line, edit):
+    write_app(app, f"import QtQuick.Controls 2.15\nRectangle {{ id: root\nStackView {{ id: stack }}\n{line} }}", {})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[1].go()")
+        assert check.read_texts() == ["old"]
+        if save(check, app, "main.qml", *edit) != HOT:
+            check.evaluate("children[1].go()")
+        assert check.read_texts() == ["new" if "text" in edit[0] else "old"]
+
+
 @pytest.mark.parametrize("line", ["Loader { sourceComponent: VALUE }", "Repeater { model: 1; delegate: VALUE }", "Loader { id: pane; sourceComponent: VALUE }"])
 def test_a_component_that_code_cannot_reach_gets_a_new_property(app, line):
     write_app(app, f"Item {{ {line.replace('VALUE', PAGE)} Row {{ property alias delegate: rows.delegate; Repeater {{ id: rows }} }} }}", {})
@@ -1176,12 +1192,23 @@ def test_a_component_that_code_cannot_reach_gets_a_new_property(app, line):
         assert check.read_texts() == ["new"]
 
 
-def test_an_older_update_gives_way_when_code_starts_to_make_the_component(app):
+@pytest.mark.parametrize("has_base", [False, True])
+def test_an_older_update_gives_way_when_code_starts_to_make_the_component(app, has_base):
     write_app(app, "Item { Card {} Loader { id: pane } function go() { pane.setSource('Other.qml', JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9'))) } }",
-              {"Card.qml": FIRST_VALUE, "Other.qml": FIRST_VALUE})
+              {"Base.qml": FIRST_VALUE, "Card.qml": "import QtQuick 2.15\nBase { title: 'old' }", "Other.qml": "import QtQuick 2.15\nBase {}"} if has_base else {"Card.qml": FIRST_VALUE, "Other.qml": FIRST_VALUE})
     with open_hidden(app.folder) as check:
         assert save(check, app, "Card.qml", "'old'", "'new'") == HOT
         save(check, app, "main.qml", "Other.qml", "Card.qml")
+        check.evaluate("go()")
+        assert check.read_texts() == ["new", "set"]
+
+
+def test_an_older_update_gives_way_when_code_starts_to_make_another_component_of_the_file(app):
+    write_app(app, f"Item {{ id: root\nComponent {{ id: page\n{PAGE} }} Loader {{ id: pane\nsourceComponent: {PAGE} }} function go() {{ page.createObject(root, JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9'))) }} }}", {})
+    with open_hidden(app.folder) as check:
+        first = "sourceComponent: Text { property string title: "
+        assert save(check, app, "main.qml", f"{first}'old'", f"{first}'new'") == HOT
+        save(check, app, "main.qml", "page.createObject", "pane.sourceComponent.createObject")
         check.evaluate("go()")
         assert check.read_texts() == ["new", "set"]
 
@@ -1196,7 +1223,12 @@ def test_an_older_update_gives_way_when_code_starts_to_make_the_component(app):
     f"Book {{ id: book\ndelegate: {PAGE} }} StackView {{ Component.onCompleted: push(book.delegate) }}",
     f"property var pageComponent: Component {{ {PAGE} }} Component.onCompleted: pageComponent.createObject(root)",
     f"Loader {{ id: pane\nactive: false\nsourceComponent: {PAGE} }} Component.onCompleted: pane.sourceComponent.createObject(root)",
-    f"Loader {{ id: pane\nactive: false\nsourceComponent: {PAGE} }} property alias page: pane.sourceComponent\nComponent.onCompleted: page.createObject(root)"])
+    f"Loader {{ id: pane\nactive: false\nsourceComponent: {PAGE} }} property alias page: pane.sourceComponent\nComponent.onCompleted: page.createObject(root)",
+    f"Repeater {{ id: rows\n{PAGE} }} Component.onCompleted: rows.delegate.createObject(root)",
+    f"Repeater {{ {PAGE}\nComponent.onCompleted: delegate.createObject(root) }}",
+    f"Repeater {{ id: rows\n{PAGE} }} Component.onCompleted: {{ const name = 'delegate'; rows[name].createObject(root) }}",
+    f"ListView {{ delegate: {PAGE}\nComponent.onCompleted: delegate.createObject(root) }}",
+    f"Loader {{ active: false\nsourceComponent: {PAGE}\nComponent.onCompleted: this.sourceComponent.createObject(root) }}"])
 def test_an_open_page_from_a_property_gets_the_change(app, line, edit):
     write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {
         "Book.qml": "import QtQuick 2.15\nItem { property alias pageComponent: store.page; property alias delegate: store.page\nQtObject { id: store; property Component page } }"})

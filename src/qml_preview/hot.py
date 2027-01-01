@@ -25,7 +25,7 @@ from shutil import copyfile, rmtree
 from urllib.parse import unquote
 from zlib import crc32
 
-from .conflict import Cold, Conflict, Files, is_given, overlap
+from .conflict import Cold, Conflict, Files, find_holder, is_given, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -420,7 +420,8 @@ class Comparison:
         except Conflict:
             raise
         except Cold as reason:
-            if name and (self.was.files.is_reached(old.parent, name) or self.now.files.is_reached(new.parent, name)):
+            holder = name or new.parent and find_holder(new)
+            if holder and (self.was.files.is_reached(old.parent, holder) or self.now.files.is_reached(new.parent, holder)):
                 # Code and a `StackView` can have made objects from it, and these would stay as they are.
                 raise Conflict(reason) from None
             del self.jobs[count:], self.uses[count:]
@@ -781,7 +782,7 @@ class Hot:
             if name == self.entry and (lost := list_wide_ids(change.gone) & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, {node.id for node in (*change.gone, *change.made) if node.id})
-        given = ({name for name, _ in names - old} for names, old in zip(new.files.given, self.now.files.given, strict=True))
+        given = ({name for name, *_ in names - old} for names, old in zip(new.files.given, self.now.files.given, strict=True))
         if is_given(self.paths, (new.traces.bound - self.now.traces.bound).union(*given)):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.

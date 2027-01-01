@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 from posixpath import basename
 
-from .trace import CREATORS, is_unit, list_around, list_regions, read_escapes, read_type
+from .trace import CREATORS, HOLDS_COMPONENT, is_unit, list_around, list_regions, read_escapes, read_type
 
 
 class Cold(Exception):
@@ -134,6 +134,12 @@ def is_held(doc, names, list_bases):
         re.search(r"\b(?:targets?|ParentChange|AnchorChanges|PropertyChanges|Binding)\b", read_escapes(token.text)) for token in doc.tokens if token.kind == "text")
 
 
+def find_holder(node):
+    """The property that holds a component. That of a `Repeater` also gets the object that has no property before it."""
+    names = [name for name, value in node.parent.values.items() if node in value.nodes]
+    return names[0] if names else "delegate" if read_type(node.parent) in HOLDS_COMPONENT - {"Component"} else ""
+
+
 class Files:
     """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
 
@@ -160,28 +166,34 @@ class Files:
         self.is_held = any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
         regions = [region for doc in docs.values() for region in list_regions(doc)]
-        # The names that code and aliases use.
-        self.reads = {name for region in regions for name in region.words} | {
-            read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
-        self.keys, self.roles, self.made = self.read_first_values(nodes, regions)
-        self.given = [{(name, "") for name in self.keys}, {(name, "") for name in self.roles}, {(name, self.files[node]) for node in self.made for name in node.declared}]
+        texts = {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
+        # The names that code and aliases use, and those that the code of each object uses.
+        self.reads, self.own_reads = texts.union(*(region.words for region in regions)), defaultdict(set)
+        self.reads |= {read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
+        for region in regions:
+            self.own_reads[region.node] |= region.words
+        self.keys, self.roles, made = self.read_first_values(nodes, regions, texts)
+        self.made = made.union(*map(self.list_bases, made))
+        # Each with the component that has it, so that a second one with the same name counts as new.
+        self.given = [{(name,) for name in self.keys}, {(name,) for name in self.roles}, {
+            (name, self.files[node], node.id, node.parent and node.parent.id) for node in made for part in (node, *self.list_bases(node)) for name in part.declared}]
 
-    def read_first_values(self, nodes, regions):
+    def read_first_values(self, nodes, regions, texts):
         """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
         objects that code can make. The values can come from anywhere, as in `push("Card.qml", rows[at])`, and nothing tells from where."""
-        texts = {word for doc in self.docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
-        if not CREATORS & (texts | self.reads):
+        if not CREATORS & self.reads:
             return set(), set(), set()
         roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
         made = {node for node in nodes if is_unit(node) and (
-            read_type(node.parent) == "Component" or any(node in value.nodes and self.is_reached(node.parent, name) for name, value in node.parent.values.items())
+            read_type(node.parent) == "Component" or self.is_reached(node.parent, find_holder(node))
             if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
-        return texts.union(*(region.keys | region.sets for region in regions)), roles, made.union(*map(self.list_bases, made))
+        return texts.union(*(region.keys | region.sets for region in regions)), roles, made
 
     def is_reached(self, node, name):
         """Whether code can make objects from a component in this property: one that the app declares, or one of Qt with a name that code uses."""
-        return any(name in part.declared for part in (node, *self.list_bases(node))) or (
-            name.rpartition(".")[2] in self.reads and bool(node.id or is_unit(node)))
+        last = name.rpartition(".")[2]
+        return any(name in part.declared for part in (node, *self.list_bases(node))) or last in self.own_reads[node] or (
+            last in self.reads and bool(node.id or is_unit(node)))
 
     def is_data(self, node):
         return any(read_type(part) in ("ListElement", "QtObject") for part in (node, *self.list_bases(node)))
