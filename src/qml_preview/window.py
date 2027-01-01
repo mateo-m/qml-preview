@@ -238,10 +238,17 @@ class WindowPreview(Preview):
     def take_picture(self, file):
         """Ask for a picture of the app, and give a function that tells when it is in `file`."""
         # The offscreen platform of Qt gives no picture of a window, only of an item.
-        picture, done = self.window.contentItem().grabToImage(), []
-        picture.ready.connect(lambda: done.append(picture.image().save(file)))
-        # Python can delete the picture before it is ready when nothing has it.
-        return lambda: bool(picture) and any(done)
+        pictures, done = [], []
+
+        def is_there():
+            # Qt gives no picture before the window is there. Python can delete one that nothing has before it is ready.
+            if not pictures and (picture := self.window.contentItem().grabToImage()):
+                pictures.append(picture)
+                picture.ready.connect(lambda: done.append(picture.image().save(file)))
+            return any(done)
+
+        is_there()
+        return is_there
 
     def set_up(self, engine):
         for folder in self.import_folders:
@@ -409,11 +416,11 @@ class WindowPreview(Preview):
     def close(self):
         self.live.close()
         self.limit.stop()
-        self.drop_half_saves()
-        self.store.write()
         QtCore.QCoreApplication.instance().removeEventFilter(self.remote)
         self.cover_parts.close()
         self.close_page()
+        # After the page, because an app can save while it goes away.
+        self.store.write()
         delete(self.frame)
 
 

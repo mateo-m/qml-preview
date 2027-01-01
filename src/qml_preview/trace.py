@@ -83,7 +83,7 @@ class Region:
     sets: set = field(default_factory=set)
     # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
     gives: set = field(default_factory=set)
-    # What it gives a binding, each with the first name of its path: `card` and {"title"} for `card.title = Qt.binding(...)`. "" is any name.
+    # The paths that it gives a binding: `["card", "title"]` for `card.title = Qt.binding(...)`, with "" for a part that it hides.
     binds: list = field(default_factory=list)
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
@@ -280,31 +280,40 @@ class Reader:
 
     def read_binding(self, at):
         """Reads each use of `Qt`, at `at`. Only its function `binding` lets code give a binding, thus one that the code hides gives any name."""
-        region, last = self.region, at - 2
-        if self.text(at + 1) in (".", "?."):
-            if self.text(at + 2) != "binding":
-                return
-        elif self.text(at - 1) == "typeof":
+        is_plain = self.text(at + 1) in (".", "?.")
+        if is_plain and self.text(at + 2) != "binding" or self.text(at - 1) == "typeof":
             return
-        names, root = {""}, ""
-        if self.text(at + 3) == "(" and self.text(at + 1) in (".", "?."):
-            if self.text(at - 1) == "=" and last >= 0 and self.tokens[last].kind == "word":
-                path = [self.text(last)]
-                while self.is_member(last):
-                    last -= 2
-                    path.append(self.text(last))
-                # The binding in a variable or a plain object can go anywhere.
-                if self.tokens[last].kind == "word" and not self.is_own(last) and (len(path) > 1 or region.node and not self.is_local(last)):
-                    names, root = {*path}, path[-1]
-            elif self.text(at - 1) == ":" and self.text(at - 3) in ("{", ",") and self.is_given(at):
-                names = {self.text(last).strip("\"'")}
-        region.binds.append((root, names))
+        self.region.binds += self.list_receivers(at) if is_plain and self.text(at + 3) == "(" else [[""]]
 
-    def is_given(self, at):
-        """Whether the code at `at` is right in the first values of a new object."""
+    def list_receivers(self, at, seen=()):
+        """The paths that get the value at `at`, also through a variable of this code."""
+        last = at - 2
+        if self.text(at - 1) == "=" and last >= 0 and self.tokens[last].kind == "word":
+            path = [self.text(last)]
+            while self.is_member(last):
+                last -= 2
+                path.insert(0, self.text(last))
+            name = path[0]
+            if self.is_own(last):
+                return [[""]]
+            if self.tokens[last].kind != "word" or len(path) > 1 and self.is_local(last):
+                return [["", *path[1:]]]
+            if not self.is_local(last):
+                return [path if len(path) > 1 or self.region.node else [""]]
+            uses = [use for use, token in enumerate(self.tokens) if token.text == name and token.kind == "word" and use != last
+                    and not self.is_member(use) and not (self.text(use + 1) == ":" and self.text(use - 1) in ("{", ","))]
+            return [[""]] if name in seen else [path for use in uses for path in self.list_receivers(use, (*seen, name))]
+        if self.text(at - 1) == ":" and self.text(at - 3) in ("{", ",") and (creator := self.find_creator(at)):
+            # The others can also get an item that is there already.
+            return [["item" if creator in ("createObject", "incubateObject", "setSource") else "", self.text(last).strip("\"'")]]
+        return [[""]]
+
+    def find_creator(self, at):
+        """The one of `CREATORS` that has the code at `at` right in the first values of a new object, or ""."""
         around = sorted((first for first, end in self.pairs.items() if first < at < end), reverse=True)
         outer = next((first for first in around[1:] if self.text(first) != "["), 0)
-        return bool(around) and self.text(around[0]) == "{" and self.text(outer) == "(" and self.text(outer - 1) in CREATORS
+        is_there = around and self.text(around[0]) == "{" and self.text(outer) == "(" and self.text(outer - 1) in CREATORS
+        return self.text(outer - 1) if is_there else ""
 
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""

@@ -601,24 +601,33 @@ def test_an_id_in_another_component_hides_no_writer(app, writer, other):
         assert check.evaluate("children[0].text") == "set"
 
 
-@pytest.mark.parametrize("make", [
+GIVEN = "the code that makes the object at Card.qml:2 can set title"
+HIDDEN = "code can give title at Card.qml:2 a binding"
+IT = "var it = Qt.binding(function() { return word }); "
+
+
+@pytest.mark.parametrize("make, reason", [(IT + make, GIVEN) for make in [
     """ld.setSource("Card.qml", { "title": it })""", """ld.setSource("Card.qml", { 'title': it })""", """ld.setSource("Card.qml", { title: it })""",
-    """ld.setSource("Card.qml", { ["ti" + "tle"]: it })""", """ld.setSource("Card.qml", Object.assign({}, { "title": it }))""",
+    """ld.setSource("Card.qml", Object.assign({}, { "title": it }))""",
     """var given = {}; given.title = it; ld.setSource("Card.qml", given)""", """var given = {}; given["title"] = it; ld.setSource("Card.qml", given)""",
-    """card.createObject(ld, { "title": it })""", """ld.setSource("Card.qml", ({ "title": it }))""", """var title = it; var given = { title }; ld.setSource("Card.qml", given)""",
-    """var given = {}; given["ti" + "tle"] = it; ld.setSource("Card.qml", given)""", """card.createObject(ld, { title: Qt.binding(function() { return word }) })""",
-    """card.createObject(ld).title = it""", """ld.setSource("Card.qml"); ld.item.title = Qt.binding(function() { return word })""",
-    """ld.setSource("Card.qml"); ld.item["title"] = Qt["binding"](function() { return word })""",
+    """card.createObject(ld, { "title": it })""", """ld.setSource("Card.qml", ({ "title": it }))""",
+]] + [(IT + make, HIDDEN) for make in [
+    """ld.setSource("Card.qml", { ["ti" + "tle"]: it })""", """var title = it; var given = { title }; ld.setSource("Card.qml", given)""",
+    """var given = {}; given["ti" + "tle"] = it; ld.setSource("Card.qml", given)""", "card.createObject(ld).title = it",
+]] + [
+    ("""card.createObject(ld, { title: Qt.binding(function() { return word }) })""", GIVEN),
+    ("""ld.setSource("Card.qml"); ld.item.title = Qt.binding(function() { return word })""", "code gives title at Card.qml:2 a binding"),
+    (IT + """var same = it; ld.setSource("Card.qml"); ld.item.title = same""", "code gives title at Card.qml:2 a binding"),
+    ("""ld.setSource("Card.qml"); var made = ld.item; made.title = Qt.binding(function() { return word })""", HIDDEN),
+    ("""ld.setSource("Card.qml"); ld.item["title"] = Qt["binding"](function() { return word })""", HIDDEN),
 ])
-def test_the_first_values_of_an_object_keep_their_bindings(app, make):
+def test_the_first_values_of_an_object_keep_their_bindings(app, make, reason):
     write_app(app, "Item { property string word: 'first'; Component { id: card; Card {} } Loader { id: ld } "
-              f"Component.onCompleted: {{ var it = Qt.binding(function() {{ return word }}); {make} }} }}",
+              f"Component.onCompleted: {{ {make} }} }}",
               {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
     with open_hidden(app.folder) as check:
         assert check.read_texts() == ["first"]
-        assert save(check, app, "Card.qml", "'old'", "'new'") in [
-            f"opened again: {reason}" for reason in ("the code that makes the object at Card.qml:2 can set title", "code can give title at Card.qml:2 a binding",
-                                                     "code gives title at Card.qml:2 a binding")]
+        assert save(check, app, "Card.qml", "'old'", "'new'") == f"opened again: {reason}"
         check.evaluate("word = 'next'")
         assert check.read_texts() == ["next"]
 
@@ -651,6 +660,51 @@ def test_an_update_keeps_a_binding_from_another_place(app, code):
         assert check.evaluate("label.text") == "next"
 
 
+@pytest.mark.parametrize("loaded", [
+    "item.color = Qt.binding(function() { return theme })", "{ var it = Qt.binding(function() { return theme }); badge.item.color = it }",
+    "badge.opacity = Qt.binding(function() { return theme === 'black' ? 1 : 0.5 })",
+])
+def test_a_binding_from_code_leaves_other_objects_alone(app, loaded):
+    write_app(app, "Item { property string theme: 'black'; Rectangle { width: 180; height: 48; color: 'red'; TextInput { width: 150; height: 30 } } "
+              "Column { Repeater { model: 1; Rectangle { width: 9; height: 9; color: 'red' } } } "
+              f"Loader {{ id: badge; x: 200; source: 'Badge.qml'; onLoaded: {loaded} }} }}", {"Badge.qml": "import QtQuick 2.15\nRectangle { width: 30; height: 30 }"})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[0].children[0].forceActiveFocus()")
+        check.press(Qt.Key_A, Qt.Key_B)
+        text = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", text.replace("'red'", "'blue'"))
+        check.wait_until(lambda: len(check.updates) > 1, "No update")
+        assert check.updates[-1] == HOT
+        assert check.evaluate("[children[0].color, children[1].children[0].color, children[0].children[0].text, children[0].children[0].activeFocus].join()") == "#0000ff,#0000ff,ab,true"
+        before = check.evaluate("[badge.item.color, badge.opacity].join()")
+        check.evaluate("theme = 'green'")
+        assert check.evaluate("[badge.item.color, badge.opacity].join()") != before
+
+
+@pytest.mark.parametrize("change", [("text: 'old'", "text: 'new'"), ("height: 10", "height: 10; property int more")])
+@pytest.mark.parametrize("item", ["rows.itemAt(0)", "children[0].children[0]"])
+def test_a_new_row_does_not_lose_a_binding_from_code(app, item, change):
+    write_app(app, "Item { property string word: 'first'; Column { Repeater { id: rows; model: 1; Text { text: 'old'; height: 10 } } } "
+              f"Component.onCompleted: {item}.text = Qt.binding(function() {{ return word }}) }}", {})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["first"]
+        assert save(check, app, "main.qml", *change).startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.read_texts() == ["next"]
+
+
+def test_a_binding_for_an_id_of_another_file_wins(app):
+    if qt.version == 5:
+        pytest.skip("Qt 6 has this syntax")
+    write_app(app, "Item { property string word: 'first'; Text { id: label; text: 'old' } Override {} }",
+              {"Override.qml": "import QtQuick\nItem { Binding { label.text: word } }"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("label.text") == "first"
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.evaluate("label.text") == "next"
+
+
 @pytest.mark.parametrize("code", ["Component.onCompleted: label.text = word", "Component.onCompleted: other.height = Qt.binding(function() { return 20 })",
                                   "width: Qt.platform.os === 'none' ? 1 : 2"])
 def test_other_code_does_not_stop_an_update(app, code):
@@ -675,8 +729,25 @@ def test_a_page_that_goes_away_saves_nothing_of_half_an_update(app, tmp_path):
         check.press(Qt.Key_F5)
         check.wait_until(lambda: len(check.updates) == 3, "No new start")
         check.wait_until(lambda: check.evaluate("saved") == "Eva", "The old page saved nothing")
+        # So does what it saves when the preview closes.
+        check.evaluate("title = 'Zoe'")
     with open_hidden(app.folder, tmp_path / "data") as check:
-        check.wait_until(lambda: check.evaluate("saved") == "Eva", "The saved value is gone")
+        check.wait_until(lambda: check.evaluate("saved") == "Zoe", "The saved value is gone")
+
+
+def test_an_update_that_changes_nothing_keeps_what_the_page_saves(app, tmp_path):
+    """The Loader sets the width, which the preview finds before its first change."""
+    write_app(app, "import fbx.application 1.0\nItem { property string title; property alias saved: kept.draft; "
+              "Settings { id: kept; property string draft } Component.onDestruction: if (title) kept.draft = title; Loader { width: 200; source: 'Card.qml' } }",
+              {"Card.qml": "import QtQuick 2.15\nItem { width: 100 }"})
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.evaluate("saved = 'previous'")
+        check.evaluate("title = 'Ana'")
+        assert save(check, app, "Card.qml", "100", "110") == "opened again: what is around it can set its width"
+        check.wait_until(lambda: check.evaluate("saved") == "Ana", "The old page saved nothing")
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.wait_until(lambda: check.evaluate("saved") == "Ana", "The saved value is gone")
+        check.take_picture(tmp_path / "picture.png")
 
 
 def test_ids_in_components_do_not_tell_neighbors_apart(app):

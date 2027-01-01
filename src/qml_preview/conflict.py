@@ -9,6 +9,10 @@ class Cold(Exception):
     """Why a change needs a new start of the app."""
 
 
+class Bound(Cold):
+    """The code of the app gave a live object a binding, which a new object in its place does not have."""
+
+
 # The values of Qt that can change at any time, and are then as if they always were so. Each other one can do more.
 SAFE = set("""
     Layout anchors antialiasing border bottomLeftRadius bottomPadding bottomRightRadius clip color duration easing elide enabled fillMode font height
@@ -70,6 +74,9 @@ def find_setters(doc):
                 if first in doc.ids and rest:
                     # `Binding { box.width: 50 }` of Qt 6.
                     yield doc.ids[first], rest
+                elif rest and first not in SAFE and "target" not in node.values:
+                    # The id of another file.
+                    yield None, rest
                 elif kind != "Binding" and name not in ("explicit", "restoreEntryValues", "target"):
                     paths.append(name)
             for path in paths:
@@ -84,6 +91,13 @@ def find_setters(doc):
                 paths = [*list_text(node, "property", "properties")] or ([kind.removesuffix("Animator").lower()] if kind.endswith("Animator") else [])
                 for path in paths:
                     yield find_target(doc, node), path
+
+
+def is_row(node):
+    """Whether a view makes this component for its rows."""
+    if not node.parent or read_type(node.parent) == "Component":
+        return False
+    return node.role == "child" or any(name.lower().endswith("delegate") and node in value.nodes for name, value in node.parent.values.items())
 
 
 class Files:
@@ -107,9 +121,30 @@ class Files:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
             self.keys |= {token.text[1:-1] for doc in docs.values() for token in doc.tokens if token.kind == "text" and token.text[1:-1].isidentifier()}
-        data = find_data(docs)
-        # The names of what code gives a binding.
-        self.bound = {name for doc in docs.values() for region in list_regions(doc) for root, names in region.binds for name in ([""] if root in data else names)}
+        # What a `Loader` or `createObject` can make.
+        self.units = {node for node in self.files if is_unit(node) and not is_row(node)}
+        data, has_item = find_data(docs), any("item" in node.declared for node in self.files)
+        # The names of what code gives a binding, each with the objects that can have it, or None for any.
+        self.bound = [(None, {""}) if path[0] in data else (self.find_receivers(doc, region, path, has_item), {*path} - {""} or {""})
+                      for doc in docs.values() for region in list_regions(doc) for path in region.binds]
+
+    def find_receivers(self, doc, region, path, has_item):
+        root, *inner = path
+        if inner and root in doc.ids and (len(inner) == 1 or inner[0] in SAFE):
+            return {doc.ids[root]}
+        if path[-2:-1] == ["item"] and not has_item:
+            return self.units
+        scope = [node for node in list_around(region.node) if node is region.node or is_unit(node)]
+        # `width`, `font.bold` or a property of the app
+        if root and scope and (root in SAFE or not inner and any(root in part.declared for node in scope for part in (node, *self.list_bases(node)))):
+            return {*scope}
+        return None
+
+    def refuse_bound(self, node):
+        for part in self.walk(node):
+            names = {"", *part.declared, *(name for path in part.values for name in path.split("."))}
+            if any(receivers is None and names & bound for receivers, bound in self.bound):
+                raise Cold(f"code can give {part.type} a binding")
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""
@@ -200,10 +235,11 @@ class Files:
             raise Cold(f"the code that makes the object at {place} can set {name}")
         if seen and any(overlap(name, other) for other in node.values):
             raise Cold(f"{name} at {place} also gets a value through an alias")
-        if "" in self.bound:
-            raise Cold(f"code can give {name} at {place} a binding")
-        if any(self.bound & {*own.split(".")} for _, own in places):
-            raise Cold(f"code gives {name} at {place} a binding")
+        for receivers, names in self.bound:
+            # A type that a `Loader` can also open is another object than the one here.
+            if any((receivers is None or owner in receivers and (receivers is not self.units or owner is node or owner in users))
+                   and names & {"", *own.split(".")} for owner, own in places):
+                raise Bound(f"code {'can give' if '' in names or not receivers else 'gives'} {name} at {place} a binding")
         for owner, alias, path in self.list_aliases(node, name):
             if (owner, alias) in seen:
                 continue

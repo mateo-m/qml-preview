@@ -203,12 +203,15 @@ class Preview(QtCore.QObject):
             self.check([path.relative_to(self.folder).as_posix() for path in before if path.is_file()])
             update = self.hot.plan(before, bool(self.config.keeper))
             self.hot.write(update)
-            last = self.state
+            held = self.is_held, self.state
             self.keep_state()
             self.is_torn = self.is_held = True
             reason = self.apply(update.job)
             if not reason:
-                self.is_torn, self.is_held, self.state = False, False, last
+                self.is_torn, self.is_held, self.state = False, False, held[1]
+            elif self.evaluate("JSON.qmlPreview.isHalf") is False:
+                # It refused before its first change, thus what the page saves from now on is from a good version.
+                self.is_held, self.state = held
             return reason
         except (Cold, RuntimeError) as reason:
             return str(reason)

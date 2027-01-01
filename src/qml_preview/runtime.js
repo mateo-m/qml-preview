@@ -462,6 +462,7 @@ function update(page, next) {
 	var owners = [];
 
 	updates.push(next);
+	shared.isHalf = false;
 	Object.keys(next.files).forEach(function (file) {
 		units[file] = findLive(file);
 		owners = owners.concat(units[file], scripts[file] || []);
@@ -490,6 +491,7 @@ function change(page, owners, all) {
 				});
 			});
 		});
+		shared.isHalf = true;
 		// A new value can call a new function, and it can also reach what the app saves. Qt can refuse a new part, thus the parts come first.
 		work.sort(function (a, b) { return a.order - b.order; }).forEach(function (job) { job.run(); });
 		owners.forEach(function (owner) { owner.version = all[all.length - 1].version; });
