@@ -17,7 +17,7 @@ from .hot import SCRIPTS, Cold
 from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, Signal, wait
-from .window import Cover, create_window, read_texts
+from .window import RESTORE_LIMIT, Cover, create_window, read_texts
 
 HERE = Path(__file__).parent
 # Our own files, as the program sees them.
@@ -53,6 +53,8 @@ class ProgramPreview(Preview):
         self.failed_late.connect(self.hear_late)
         self.copies, self.is_checking = 0, False
         self.last_problem = describe("The program stopped.")
+        # How long the keeper can take to put the state back.
+        self.limit = QtCore.QDeadlineTimer()
 
     def take(self, prepared):
         # The preview hears about a next version while it waits for the program.
@@ -113,7 +115,9 @@ class ProgramPreview(Preview):
         if self.page is not None:
             self.check_all()
             place = self.ask("readPlace")
-            self.state = self.state or self.ask_keeper("read") or ""
+            # A page that still waits for its state has none of its own yet.
+            if not self.state or self.limit.hasExpired() or self.evaluate("JSON.qmlPreview.isRestored") is True:
+                self.state = self.ask_keeper("read") or ""
         self.end_program()
         self.hot.prepare()
         self.start_program()
@@ -128,8 +132,8 @@ class ProgramPreview(Preview):
         if self.config.keeper:
             self.ask("keep", f"qrc{OURS}keeper/{self.config.keeper.name}")
             if self.state:
+                self.limit.setRemainingTime(RESTORE_LIMIT)
                 self.ask_keeper("restore", self.state)
-        self.state = ""
 
     def ask_keeper(self, name, *values):
         if not self.config.keeper:
@@ -295,6 +299,8 @@ class ProgramPreview(Preview):
         if process is not self.process:
             return
         was_open, self.process, self.page = self.page is not None, None, None
+        if was_open:
+            self.state = ""
         self.debugger.close()
         words = [*self.words]
         self.last_problem = self.find_place(words) or describe("\n".join([f"The program stopped with code {process.returncode}.", *words]))

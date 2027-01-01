@@ -99,16 +99,6 @@ def read_texts(window):
     return [text for item in list_visible(window.contentItem()) if isinstance(text := item.property("text"), str) and text]
 
 
-def list_types(page):
-    """The names of the files that Qt made an object from: the class of one from `Card.qml` is `Card_QMLTYPE_3`."""
-    meta = page.metaObject()
-    while meta:
-        name, mark, _ = meta.className().partition("_QMLTYPE_")
-        if mark:
-            yield name
-        meta = meta.superClass()
-
-
 def load_part(part, file):
     if SINGLETON.search(file.read_bytes()):
         # Its folder brings it.
@@ -224,7 +214,8 @@ class WindowPreview(Preview):
         # The offscreen platform of Qt gives no picture of a window, only of an item.
         picture, done = self.window.contentItem().grabToImage(), []
         picture.ready.connect(lambda: done.append(picture.image().save(file)))
-        return lambda: any(done)
+        # Python can delete the picture before it is ready when nothing has it.
+        return lambda: bool(picture) and any(done)
 
     def set_up(self, engine):
         for folder in self.import_folders:
@@ -274,16 +265,37 @@ class WindowPreview(Preview):
         if self.hot.has_new_font:
             (QtGui.QFontDatabase() if qt.version == 5 else QtGui.QFontDatabase).removeAllApplicationFonts()
             self.hot.has_new_font = False
+        self.refuse_missing(engine)
         page = entry.beginCreate(engine.rootContext())
         if not page:
             raise Broken(self.find_place(entry.errors()))
         if not isinstance(page, (QtQuick.QQuickItem, QtQuick.QQuickWindow)):
             delete(page)
             raise Broken(self.find_problem(str(self.config.entry), "The root object of the app must be an item or a window."))
-        if name := self.hot.find_required({*list_types(page)}):
-            delete(page)
-            raise Broken(self.find_problem(str(self.config.entry), f"Nothing gives a value to the required property {name}."))
         return engine, entry, page, parts.get(str(self.config.keeper))
+
+    def refuse_missing(self, engine):
+        """Ask Qt for the required properties that get no value, while the last version is still open.
+
+        Qt says so after it made the objects, and before it runs their code. It stops there, because our own property never has a value.
+        """
+        folder = self.hot.running.with_name("check")
+        folder.mkdir(exist_ok=True)
+        files = {"Entry": self.hot.running / self.config.entry} | ({"Keeper": self.config.keeper} if self.config.keeper else {})
+        # The name of a file can start with a small letter, and the name of a type cannot.
+        (folder / "qmldir").write_text("".join(f"{name} 1.0 {QtCore.QUrl.fromLocalFile(str(file)).toString(QtCore.QUrl.FullyEncoded)}\n" for name, file in files.items()))
+        part, incubator = QtQml.QQmlComponent(engine, engine), QtQml.QQmlIncubator(QtQml.QQmlIncubator.Synchronous)
+        part.setData(f"""import QtQuick 2.15; import "."
+                         Item {{ required property var missing; property list<QtObject> parts: [{", ".join(f"{name} {{}}" for name in files)}] }}""".encode(),
+                     QtCore.QUrl.fromLocalFile(str(folder / "Check.qml")))
+        if part.isError():
+            raise Broken(self.find_place(part.errors()))
+        part.create(incubator, engine.rootContext())
+        for error in incubator.errors():
+            path, message = Path(error.url().toLocalFile()), error.description()
+            if path.parent != folder and not (path == self.config.keeper and " app " in message):
+                # The next line can have the name of our copy of the file.
+                raise Broken(self.find_problem(str(path), message.partition("\n")[0], error.line(), error.column()))
 
     def find_place(self, errors):
         # The last error is the cause. Those before it tell which files wait for that one.
@@ -330,6 +342,10 @@ class WindowPreview(Preview):
             self.own_size = size
         if part:
             self.keeper = part.createWithInitialProperties({"app": page})
+            if not self.keeper:
+                problem = self.find_place(part.errors())
+                self.close_page()
+                raise Broken(problem)
             self.keeper.setParentItem(page.contentItem() if is_window else page)
         if not self.keeper or not self.state:
             self.uncover()

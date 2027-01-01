@@ -61,6 +61,7 @@ function press(page, key) {
 
 function keep(page, url) {
 	shared.keeper = create(url, findScreen(page), { app: page });
+	shared.keeper.restored.connect(function () { shared.isRestored = true; });
 }
 
 function askKeeper(name, value) {
@@ -138,13 +139,19 @@ function openScript(file, names, version, run) {
 	return script;
 }
 
+function isFor(owner, job) {
+	return !owner.uids || owner.uids.indexOf(job.uid) >= 0;
+}
+
 // A deleted object has no properties any more.
 function findLive(file) {
 	return (units[file] || []).filter(function (unit) { return unit.root[unit.name]; });
 }
 
 function catchUp(owner) {
-	var next = updates.filter(function (update) { return update.version > owner.version && update.files[owner.file]; });
+	var next = updates.filter(function (update) {
+		return update.version > owner.version && (update.files[owner.file] || []).some(function (job) { return isFor(owner, job); });
+	});
 
 	if (!next.length) return;
 
@@ -228,13 +235,14 @@ function isLayout(item) {
 	return "layoutDirection" in item && !("forceLayout" in item) || "resizing" in item || "currentIndex" in item && "count" in item && !("currentItem" in item);
 }
 
-// Whether Qt takes the value for a property that has the value `old`, without a change of it.
-function fits(old, value) {
-	if (typeof old === "number" || typeof old === "boolean") return typeof value === typeof old && value === value;
-	if (typeof old === "string") return typeof value === "string" || typeof value === "number";
-	if (old && old.r !== undefined && old.a !== undefined) return Qt.colorEqual(value, value);
+// Whether a property that is `now` took the value. Qt leaves the old value there when the new one has a wrong type, and rounds a number for a whole one.
+function isTaken(now, value, isLiteral) {
+	if (typeof now === "number" || typeof now === "boolean") return typeof value === typeof now && (!isLiteral || value === now);
+	if (typeof now === "string") return typeof value === "string" || typeof value === "number";
+	// A color or an address. Objects of the app are not here, because a property that takes them also takes a text.
+	if (now && typeof value === "string") return now.r === undefined || Qt.colorEqual(now, value);
 
-	return value !== undefined && (value !== null || old === null || isObject(old));
+	return value !== undefined && (value !== null || now === null);
 }
 
 // Each job first reads its code and refuses what is not sure, thus an error comes before a change. It gives a function that does the job.
@@ -251,18 +259,17 @@ var jobs = {
 
 		if (job.code) {
 			var give = read(unit, job, object);
-			var value = give();
+			var value = job.isLiteral ? give() : undefined;
 
-			if (!fits(holder[name], value)) throw Error(job.path + " cannot be " + value);
-			if (job.isLiteral && typeof value === "number" && typeof holder[name] === "string") throw Error(job.path + " is a text");
+			if (typeof value === "number" && typeof holder[name] === "string") throw Error(job.path + " is a text");
 		}
 
 		var set = unit.run("(function (_qo, _qv) { _qo." + job.path + " = _qv; })");
 
 		return function () {
-			set(object, job.code ? job.isLiteral ? value : Qt.binding(give) : undefined);
-			// Qt rounds a number for a whole one.
-			if (job.isLiteral && typeof value === "number" && holder[name] !== value) throw Error(job.path + " cannot be " + value);
+			// Its code can count how many times it runs, thus Qt runs it, and not we.
+			set(object, job.code ? job.isLiteral ? value : Qt.binding(function () { return value = give(); }) : undefined);
+			if (job.code && !isTaken(holder[name], value, job.isLiteral)) throw Error(job.path + " cannot be " + value);
 			if (/^source/.test(job.path) && object.status === 2) throw Error("a picture still loads");
 		};
 	},
@@ -280,7 +287,7 @@ var jobs = {
 
 		refuseRun(script, job);
 
-		return function () { putCode(script, job.name, code); };
+		return function () { putCode(script, job.key, code); };
 	},
 	make: function (unit, job, update) {
 		var parent = find(unit, job);
@@ -454,9 +461,7 @@ function change(page, owners, all) {
 			owners.forEach(function (owner) {
 				if (update.version <= owner.version) return;
 				(update.files[owner.file] || []).forEach(function (job) {
-					if (!owner.uids || owner.uids.indexOf(job.uid) >= 0) {
-						work.push({ order: job.do === "set" ? 1 : job.do === "make" ? 2 : 0, run: jobs[job.do](owner, job, update) });
-					}
+					if (isFor(owner, job)) work.push({ order: job.do === "set" ? 1 : job.do === "make" ? 2 : 0, run: jobs[job.do](owner, job, update) });
 				});
 			});
 		});

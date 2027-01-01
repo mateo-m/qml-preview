@@ -7,7 +7,7 @@ from time import perf_counter
 import pytest
 
 from qml_preview.check import open_hidden
-from qml_preview.hot import Comparison, Version, add_marks, add_script_marks, read_first
+from qml_preview.hot import PARTS, Comparison, Version, add_marks, add_script_marks, read_first
 from qml_preview.qt import QtCore, QtTest
 from qml_preview.syntax import Unreadable, read_qml, read_script
 
@@ -255,6 +255,14 @@ var calls = 0;
 function count() { return ++calls }
 function label() { return "old" }
 """
+KEEPER = """import QtQuick 2.15
+Item {
+	property var app
+	signal restored()
+	function read() { return app.text }
+	function restore(text) { app.text = text; restored() }
+}
+"""
 
 
 def write_app(app, body, files):
@@ -335,6 +343,23 @@ def write_app(app, body, files):
     ("Item { property bool flag: true; Item { property int size: flag ? 20 : 'bad' } }", [("flag: true", "flag: false")], "children[0].size", 0, "a value cannot change", {}),
     # A function of the app with the name of one of Qt.
     ("Item { property int calls: 0; function forceLayout() { calls++ } Text { text: 'a' + calls } }", [("'a'", "'b'")], "children[0].text", "b0", HOT, {}),
+    # Functions of a script with the names of ours, and with one of each object.
+    ("import 'lib.js' as Lib\nItem { Text { text: [Lib.file(), Lib.made(), Lib.toString()].join() } Text { text: Lib.run() } }", [("'old'", "'new'")],
+     "[children[0].text, children[1].text].join()", "1,new,4,2", HOT,
+     {"lib.js": ".pragma library\nvar runs = 1;\nfunction file() { return 1 }\nfunction run() { return ++runs }\nfunction made() { return 'old' }\nfunction toString() { return 4 }\n"}),
+    # The `enabled` of an animation has a handler.
+    ("Item { id: page; property int n; Behavior on width { enabled: true; onEnabledChanged: page.n++; NumberAnimation {} } Text { text: 'old' + n } }",
+     [("'old'", "'new'")], "children[0].text", "new0", HOT, {}),
+    # Code of a value that counts how often it runs, also in an object that could be a color.
+    ("Item { property int n; property var user: ({ get field() { return ++n } }); Text { text: 'old' } }", [("'old'", "String(user.field)")],
+     "[children[0].text, n].join()", "1,1", HOT, {}),
+    ("Item { property int n; property var user: ({}); Component.onCompleted: user = { get r() { return ++n } } }", [("user: ({})", "user: ({ a: 2 })")], "n", 0, HOT, {}),
+    ("Item { property var user: ({ r: 1, a: 1 }) }", [("r: 1", "r: 2")], "user.r", 2, HOT, {}),
+    # A value of a wrong type.
+    ("Item { Rectangle { color: 'red' } }", [("'red'", "1 > 0 ? 'nothing' : 'red'")], "String(children[0].color)", "#000000", "", {}),
+    ("Item { Item { width: 10 } }", [("width: 10", "width: 1 > 0 ? 'wide' : 10")], "children[0].width", 0, "", {}),
+    # Each copy of the function would count.
+    ("Item { property int n; function label(x = ++n) { return 'old' + x } }", [("'old'", "'new'")], "label() + n", "new11", "label() of main.qml has a syntax", {}),
     # A component finds the ids of the file that uses it.
     ("Item { Caption {} }", [("Item { Caption", "Item { Item { id: banner } Caption")], "children[1].text", "there", "Caption.qml uses the id banner of main.qml",
      {"Caption.qml": "import QtQuick 2.15\nText { text: typeof banner === 'undefined' ? 'missing' : 'there' }"}),
@@ -405,28 +430,50 @@ def test_a_required_property_of_the_entry_keeps_the_last_good_version(app, new):
     write_app(app, "Item { property int extra: 1; Text { text: 'good' } }", {})
     with open_hidden(app.folder) as check:
         save(check, app, "main.qml", "property int extra: 1", new)
-        assert check.problem["message"] == "Nothing gives a value to the required property extra."
+        assert check.problem["message"] == "Required property extra was not initialized"
         assert check.sees("good")
 
 
 @pytest.mark.parametrize(("body", "files"), [
+    ("Card { label: 'ok' }", {"Card.qml": "Text { id: top; required property string title; property alias label: top.title; text: title }"}),
+    ("Text { id: top; property string title; required title; property alias label: top.title; label: 'ok'; text: title }", {}),
+    ("Card { Text { text: 'ok' } }", {"Card.qml": "Item { default property list<Item> things; required things; children: things }"}),
     ("import 'a' as A\nA.Card { Text { text: 'ok' } }", {"a/Card.qml": "Item {}", "b/Card.qml": "Item { required property string name }"}),
     ("FocusScope { Text { text: 'ok' } }", {"b/FocusScope.qml": "Item { required property string name }"}),
 ])
-def test_a_required_property_of_another_type_with_the_same_name(app, body, files):
+def test_a_required_property_that_has_its_value_in_another_way(app, body, files):
     write_app(app, body, {name: f"import QtQuick 2.15\n{text}" for name, text in files.items()})
     with open_hidden(app.folder) as check:
         assert check.sees("ok")
         assert not check.problem
 
 
-def test_a_required_property_that_only_qt_finds_keeps_the_last_good_version(app):
-    write_app(app, "import 'a' as A\nA.Card { Text { text: 'good' } }",
+@pytest.mark.parametrize("new", ["required property string name", "Text { required property string name }"])
+def test_an_error_while_qt_makes_the_objects_keeps_what_a_person_typed(app, new):
+    write_app(app, "import 'a' as A\nA.Card { TextInput { id: draft; text: 'first' } Text { text: 'old' } }",
               {"a/Card.qml": "import QtQuick 2.15\nItem { property string name }", "b/Card.qml": "import QtQuick 2.15\nItem {}"})
     with open_hidden(app.folder) as check:
-        save(check, app, "a/Card.qml", "property string name", "required property string name")
+        page = check.page
+        check.evaluate("draft.text = 'Ana'")
+        save(check, app, "a/Card.qml", "property string name", new)
         assert check.problem["message"] == "Required property name was not initialized"
-        assert check.sees("good")
+        app.change("app/a/Card.qml", new, "property string name")
+        check.wait_until(lambda: not check.problem, "The card stays")
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        assert check.read_texts() == ["Ana", "new"]
+        assert check.page is page
+
+
+def test_a_state_keeper_that_cannot_start_keeps_what_a_person_typed(app):
+    write_app(app, "TextInput { text: 'first' }", {})
+    app.write("preview/State.qml", KEEPER)
+    app.configure(keeper="preview/State.qml")
+    with open_hidden(app.folder) as check:
+        check.evaluate("text = 'Ana'")
+        app.change("preview/State.qml", "property var app", "property var app; required property int size")
+        check.wait_until(lambda: check.problem, "No card")
+        assert check.problem["message"] == "Required property size was not initialized"
+        assert check.evaluate("text") == "Ana"
 
 
 def test_files_of_a_test_are_not_a_part_of_the_app(app):
@@ -438,9 +485,13 @@ def test_files_of_a_test_are_not_a_part_of_the_app(app):
 @pytest.mark.parametrize(("code", "value", "done"), [
     ("Item { Component.onCompleted: parent.b = parent.a }", 2, HOT),
     ("onAChanged: b++", 0, "opened again: onAChanged ran with an old value"),
+    # Through another binding, and another file.
+    ("property int d: a * 3; onDChanged: if (!b) b = d", 6, "opened again: onDChanged ran with an old value"),
+    ("Watcher {}", 2, "opened again: onTextChanged ran with an old value"),
 ])
 def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app, code, value, done):
-    write_app(app, f"Item {{ Loader {{ id: late; active: false; sourceComponent: Component {{ Item {{ property int a: 1; property int b; {code} }} }} }} }}", {})
+    write_app(app, f"Item {{ Loader {{ id: late; active: false; sourceComponent: Component {{ Item {{ property int a: 1; property int b; {code} }} }} }} }}",
+              {"Watcher.qml": "import QtQuick 2.15\nText { text: parent.a; onTextChanged: if (!parent.b) parent.b = Number(text) }"})
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", "a: 1", "a: 2") == HOT
         check.evaluate("late.active = true")
@@ -476,6 +527,13 @@ def test_a_function_that_only_now_runs_on_its_own(app):
     ("Item { TextInput { property string field: 'name'; width: 10 } TextInput { property string field: 'city'; width: 20 } }",
      "'name'; width: 10 } TextInput { property string field: 'city'; width: 20", "'city'; width: 21 } TextInput { property string field: 'name'; width: 11",
      "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+    # As likely as two changed labels.
+    ("Item { Row { Text { text: 'Name' } TextInput {} } Row { Text { text: 'City' } TextInput {} } }", "'Name' } TextInput {} } Row { Text { text: 'City'",
+     "'City:' } TextInput {} } Row { Text { text: 'Name:'", "(children[0].children[1].text = 'Ana', children[1].children[1].text = 'Paris')",
+     "children[0].children[1].text + children[1].children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+    ("Item { children: [TextInput { property string field: 'name' }, TextInput { property string field: 'city' }] }",
+     "'name' }, TextInput { property string field: 'city'", "'city' }, TextInput { property string field: 'name'",
+     "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
     ("Item { Text {} Item { TextInput { id: edit; focus: true } } }", "Item { TextInput", "Item { property int extra: 1; TextInput",
      "edit.text = 'draft'", "children[1].children[0].activeFocus", True, "opened again: main.qml:2 declares other properties"),
     # What is not in the changed part keeps its state.
@@ -494,7 +552,7 @@ def test_a_save_that_is_half_wrong_changes_nothing_hot(app):
     write_app(app, "Item { property int n: 10; Text { text: String(n) } }", {})
     with open_hidden(app.folder) as check:
         page = check.page
-        assert save(check, app, "main.qml", "n: 10; Text { text: String(n)", "n: 20; Text { text: missingName") == "opened again: missingName is not defined"
+        assert save(check, app, "main.qml", "n: 10; Text { text: String(n)", "n: 20; Text { text: missingName") == "opened again: a value cannot change: ReferenceError: missingName is not defined"
         assert check.page is not page
         assert check.evaluate("[n, children[0].text].join()") == "20,"
 
@@ -506,7 +564,7 @@ def test_thousands_of_equal_items_are_compared_fast():
 
     old, new = read("Text { text: 'b' }\n"), read("Text { text: 'c' }\n")
     start = perf_counter()
-    change = Comparison("a.qml", old, new, 10_000)
+    change = Comparison("a.qml", old, new, PARTS)
     change.compare()
     # The first way to do it needed 600 to 800 ms.
     assert perf_counter() - start < 0.3

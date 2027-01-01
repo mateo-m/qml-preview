@@ -15,6 +15,7 @@ import json
 import posixpath
 import re
 from collections import Counter, defaultdict
+from copy import copy
 from dataclasses import dataclass
 from filecmp import cmp
 from functools import cached_property
@@ -53,8 +54,10 @@ CAN_RESET = re.compile(r"width|height|anchors\.(?:bottom|left|right|top)Margin")
 START = "Component.onCompleted"
 # Code that we put in front of the old one has other values for these.
 NOT_MOVABLE = {"arguments", "await", "eval", "super", "this", "yield"}
-# Each version numbers its new objects from its own number times this one.
-PARTS = 10_000
+# Each version numbers its new objects from its own number times this one. No file has so many objects.
+PARTS = 10_000_000
+# What keeps the work of a person.
+INPUT = re.compile(r"CheckBox|ComboBox|RadioButton|Slider|SpinBox|Switch|Text(?:Area|Edit|Field|Input)")
 # To compare each changed neighbor with each other one takes time.
 MOST_CHANGES = 50
 
@@ -103,7 +106,12 @@ def make_key(node, name):
 
 
 def can_replace(function):
-    return "*" not in function.header.partition("(")[0] and not function.header.startswith("async") and "{" not in function.params
+    # With `=`, both the old and the new code would make the value of a parameter.
+    return "*" not in function.header.partition("(")[0] and not function.header.startswith("async") and not {"{", "="} & {*function.params}
+
+
+def make_script_key(name):
+    return f"f_{name}"
 
 
 def is_code(node, name):
@@ -161,7 +169,8 @@ def add_marks(doc, file, version, traces, top=None):
                 text.wrap(function.start, None, f" if ({word}) return {word}.apply(this, arguments);")
                 if name not in traces.effects:
                     unit["keys"].append(make_key(node, name))
-        if read_type(node) in ("Behavior", "Transition"):
+        # Code can hear or read the `enabled` of the others.
+        if read_type(node) in ("Behavior", "Transition") and not node.id and "onEnabledChanged" not in node.values:
             # After a new start, a value has no old one to move from.
             if not (enabled := node.values.get("enabled")):
                 text.wrap(node.open, None, f" enabled: {runtime}.isMoving;")
@@ -200,17 +209,18 @@ def add_script_marks(doc, file, version, traces):
     names, text = Names(file, version), Text(doc.text)
     code, functions = names.script, [name for name, function in doc.functions.items() if can_replace(function)]
     for name in functions:
-        text.wrap(doc.functions[name].start, None, f" if ({code} && {code}.{name}) return {code}.{name}.apply(this, arguments);")
+        word = f"{code}.{make_script_key(name)}"
+        text.wrap(doc.functions[name].start, None, f" if ({code} && {word}) return {word}.apply(this, arguments);")
     for call in traces.list_calls(file, doc, names):
         text.wrap(*call)
-    keys = json.dumps([name for name in functions if name not in traces.effects])
+    keys = json.dumps([make_script_key(name) for name in functions if name not in traces.effects])
     # The engine of a `WorkerScript` does not have `runtime.js`.
     idle = "{ isIdle: true, openScript: function () {}, enter: function () {} }"
     return text.write() + (f"\nfunction {code}_() {{ return JSON.qmlPreview || (JSON.qmlPreview = {idle}); }}\n"
                            f"var {code} = {code}_().openScript({json.dumps(file)}, {keys}, {version}, function (_qt) {{ return eval(_qt); }});\n")
 
 
-def align(old, new, place):
+def align(old, new, place, holds_input):
     """Pairs of an old and a new object, in the new order. One of the two is None for a deleted or an added object.
 
     Each of them has its words. Two objects without a change belong together only where no other pairs are possible.
@@ -223,7 +233,8 @@ def align(old, new, place):
         was, now = ([Counter(pair[at][1]) for pair in changed] for at in (0, 1))
         for at, words in enumerate(now if len(changed) > 1 else ()):
             distances = [((old_words - words) + (words - old_words)).total() for old_words in was]
-            if min(distances) < distances[at]:
+            others = min(distances[:at] + distances[at + 1:])
+            if others < distances[at] or others == distances[at] and holds_input(changed[at][0][0]):
                 raise Cold(f"objects of {place} changed their order")
         return [(before[0], after[0]) for before, after in zip(old, new, strict=True)]
     size = min(len(old), len(new))
@@ -315,7 +326,7 @@ class Comparison:
             raise Cold(f"the code outside the functions of {self.file} changed")
         for name, function in self.new.functions.items():
             if self.differs(self.old.functions[name], function):
-                self.jobs.append({"do": "script", "name": name, **self.write_function(None, function)})
+                self.jobs.append({"do": "script", "key": make_script_key(name), **self.write_function(None, function)})
 
     def differs(self, old, new):
         return self.old.read_words(old.start, old.end) != self.new.read_words(new.start, new.end)
@@ -362,10 +373,12 @@ class Comparison:
             self.pair_values(old, new, name)
         self.pair_children(old, new)
 
+    def align(self, old, new, parent):
+        return align(*([(node, doc.read_words(node.start, node.end)) for node in nodes] for doc, nodes in ((self.old, old), (self.new, new))),
+                     self.find_place(parent), lambda node: any(INPUT.fullmatch(read_type(part)) for part in self.was.files.walk(node)))
+
     def pair_children(self, old, new):
-        pairs = align(*([(node, doc.read_words(node.start, node.end)) for node in parent.children]
-                        for doc, parent in ((self.old, old), (self.new, new))), self.find_place(new))
-        later = []
+        pairs, later = self.align(old.children, new.children, new), []
         for at, (before, after) in reversed([*enumerate(pairs)]):
             if before and after:
                 self.pair_or_replace(before, after, later)
@@ -399,7 +412,7 @@ class Comparison:
         was, now = old.values.get(name), new.values.get(name)
         place = f"{name} at {self.find_place(new)}"
         if was and now and was.nodes and now.nodes and (was.is_list, len(was.nodes)) == (now.is_list, len(now.nodes)):
-            for before, after in zip(was.nodes, now.nodes, strict=True):
+            for before, after in self.align(was.nodes, now.nodes, new):
                 if COMPONENT_NAME.fullmatch(name) or "Component" in new.declared.get(name, ""):
                     self.pair_or_replace(before, after, name=name)
                 else:
@@ -528,12 +541,15 @@ class Comparison:
                 yield {"id": self.names.id(node) if is_there else "", "ids": sorted(ids), "names": sorted(used - self.new.ids.keys()) if node is not top else []}
 
     def list_readers(self):
-        """The code that can use a changed value. An object that comes after the update first has the old one."""
-        names = {job["path"].partition(".")[0] for job in self.jobs if job["do"] == "set"}
+        """The code that can use a changed value, also through bindings and functions. An object that comes after the update first has the old one."""
+        names = {job["path"].partition(".")[0] if job["do"] == "set" else job["trace"].partition("@")[0] for job in self.jobs if job["do"] != "make"}
+        regions = [(file, region, region.name.rpartition(".")[2]) for file, doc in self.now.docs.items() for region in list_regions(doc)]
+        while more := {name for _, region, name in regions if region.kind in ("binding", "function") and region.words & names} - names:
+            names |= more
         signals = {f"on{name[0].upper()}{name[1:]}Changed" for name in names}
-        for region in list_regions(self.new):
-            if region.kind in ("function", "handler") and (region.words & names or region.name.rpartition(".")[2] in signals):
-                yield self.names.trace(region.node, region.name)
+        for file, region, name in regions:
+            if region.kind in ("function", "handler") and (region.words & names or name in signals):
+                yield Names(file, 0).trace(region.node, region.name)
 
     def write_imports(self):
         """All the imports in one line."""
@@ -555,6 +571,11 @@ class Hot:
         self.hidden = set()
         # Whether the app that runs came from the files in `running`.
         self.is_open = False
+
+    def copy(self):
+        other = copy(self)
+        other.plain = {*self.plain}
+        return other
 
     def list_names(self):
         return sorted(path.relative_to(self.folder).as_posix() for path in self.folder.rglob("*") if path.is_file())
@@ -648,8 +669,9 @@ class Hot:
         changes = {name: Comparison(name, self.now, new, self.version * PARTS, self.hidden) for name in docs}
         for name, change in changes.items():
             change.compare()
-            # Also in the files of the types of what goes.
-            found = [*(part for node in change.gone for part in self.now.files.walk(node)), *(node for node, _ in change.uses)]
+            # Also in the files of their types.
+            found = [*(part for version, nodes in ((self.now, change.gone), (new, change.made)) for node in nodes for part in version.files.walk(node)),
+                     *(part for node, _ in change.uses for part in (node, *new.files.list_bases(node)))]
             if self.is_program and any("objectName" in node.values for node in found):
                 raise Cold("the program can find the changed object by its name")
             # `evaluate` of a check sees the ids of the entry, and Qt cannot give an id to another object.
@@ -664,22 +686,6 @@ class Hot:
             refuse_drawn(new.docs, name)
         return Update(new, {"version": self.version, "files": {name: change.jobs for name, change in changes.items() if change.jobs},
                             "readers": {name: [*change.list_readers()] for name, change in changes.items() if change.jobs}, "pictures": pictures, "hasKeeper": has_keeper})
-
-    def find_required(self, types):
-        """A property of the entry that must have a value, and gets none. `types` has the names of the files that Qt made the entry from."""
-        part, parts = self.docs[self.entry].root if self.entry in self.docs else None, []
-        while part:
-            parts.append(part)
-            bases = [root for root in self.now.files.roots.get(read_type(part), ()) if root not in parts and read_type(part) in types]
-            if len(bases) > 1:
-                # Only Qt knows which one of them the imports give. It tells so when the app starts.
-                return None
-            part = bases[0] if bases else None
-        given = {name for part in parts for name in part.values}
-        needed = [name for part in parts for name, header in part.declared.items() if "required" in header.split()]
-        # `required name`, for a property that the type has.
-        needed += [words.split()[-1] for part in parts for words in part.others if words.startswith("required")]
-        return next((name for name in needed if name not in given), None)
 
     def refuse_unseen(self, docs):
         """What the code of some files does, the preview cannot see."""

@@ -152,7 +152,14 @@ class Preview(QtCore.QObject):
         # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
         if self.config.entry.as_posix() not in self.hot.list_names():
             raise Broken(describe(f"The app has no {self.config.entry}, which is the `entry` of preview.json."))
-        self.load()
+        hot, self.hot = self.hot, self.hot.copy()
+        try:
+            self.load()
+        except Broken:
+            # The open app still is the version of `hot`. A new font needs another folder, thus the old one is gone.
+            if self.is_loaded() and self.hot.running == hot.running:
+                self.hot = hot
+            raise
         self.hot.is_open = True
 
     def update(self, before):

@@ -64,6 +64,48 @@ def test_an_object_of_a_component_that_the_program_can_find(small):
         assert check.updates[-1] == "opened again: the program can find the changed object by its name"
 
 
+@pytest.mark.parametrize(("body", "old", "new"), [
+    ("", 'Text { text: "good" }', 'Text { text: "good" }\n\tCard {}'),
+    ('Card { text: "old" }', '"old"', '"new"'),
+])
+def test_a_component_with_an_object_name_that_comes_or_changes(small, body, old, new):
+    app = small("disk")
+    app.write("app/Card.qml", 'import QtQuick 2.15\nText { objectName: "found" }')
+    app.change("app/main.qml", 'Text { text: "good" }', f'Text {{ text: "good" }}\n\t{body}')
+    with open_hidden(app.folder) as check:
+        app.change("app/main.qml", old, new)
+        check.wait_until(lambda: len(check.updates) == 2, "No update", 10)
+        assert check.updates[-1] == "opened again: the program can find the changed object by its name"
+
+
+def test_a_program_that_opens_again_twice_still_gets_its_state_back(small):
+    app = small("disk")
+    app.write("preview/State.qml", """import QtQuick 2.15
+Item {
+	property var app
+	signal restored()
+	function read() { return app.draft }
+	function restore(text) { app.given = text; app.draft = "half" }
+	Connections { target: app; function onDraftChanged() { if (app.draft === "ready") restored() } }
+}
+""")
+    app.configure(keeper="preview/State.qml")
+    app.change("app/main.qml", "\twidth: 100", '\twidth: 100\n\tproperty string draft: "first"\n\tproperty string given')
+    with open_hidden(app.folder) as check:
+        def add(name):
+            count = len(check.updates)
+            app.change("app/main.qml", "\twidth: 100", f"\twidth: 100\n\tproperty int {name}")
+            check.wait_until(lambda: len(check.updates) > count, "No update", 10)
+            return check.evaluate("given")
+
+        check.evaluate('draft = "Ana"')
+        assert add("one") == "Ana"
+        assert add("two") == "Ana"
+        check.evaluate('draft = "ready"')
+        check.evaluate('draft = "Paris"')
+        assert add("three") == "Paris"
+
+
 @pytest.mark.parametrize("mode", ["disk", "own"])
 def test_a_program_keeps_its_last_good_page(small, mode):
     app = small(mode)
