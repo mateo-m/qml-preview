@@ -24,7 +24,7 @@ from pathlib import Path
 from shutil import copyfile, rmtree
 from zlib import crc32
 
-from .conflict import Cold, Files, overlap
+from .conflict import Cold, Files, is_bound, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -219,8 +219,10 @@ def add_script_marks(doc, file, version, traces):
     keys = json.dumps([key for name in functions for key in traces.list_keys(name, make_script_key(name))])
     # The engine of a `WorkerScript` does not have `runtime.js`.
     idle = "{ isIdle: true, openScript: function () {}, enter: function () {} }"
-    return text.write() + (f"\nfunction {code}_() {{ return JSON.qmlPreview || (JSON.qmlPreview = {idle}); }}\n"
-                           f"var {code} = {code}_().openScript({json.dumps(file)}, {keys}, {version}, function (_qt) {{ return eval(_qt); }});\n")
+    opened = f"var {code} = {code}_().openScript({json.dumps(file)}, {keys}, {version}, function (_qt) {{ return eval(_qt); }});"
+    # Qt 6 warns about a name of a module that comes after its use. In another script, `.pragma` and "use strict" must be the first.
+    first, last = (opened, "") if file.endswith(".mjs") else ("", opened)
+    return f"{first}{text.write()}\nfunction {code}_() {{ return JSON.qmlPreview || (JSON.qmlPreview = {idle}); }}\n{last}\n"
 
 
 def align(old, new, place, can_mix):
@@ -286,8 +288,10 @@ class Comparison:
         self.file, self.was, self.now, self.count, self.hidden = file, old, new, count, hidden
         self.old, self.new = old.docs[file], new.docs[file]
         self.names = Names(file, count // PARTS)
-        # The jobs, and for each of them, its object and the ids that its code uses.
-        self.jobs, self.uses = [], []
+        # The names that code of the app gives a binding.
+        self.bound = old.traces.bound | new.traces.bound
+        # The jobs, for each of them, its object and the ids that its code uses, and the names of the values that they set.
+        self.jobs, self.uses, self.paths = [], [], set()
         # The objects that go, also for a new one in their place, and those that come.
         self.gone, self.made = [], []
 
@@ -414,7 +418,7 @@ class Comparison:
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
             try:
-                if self.was.files.hides_binding:
+                if self.bound:
                     raise
                 self.refuse_running(self.was, old)
                 if name or read_type(new.parent) in HOLDS_COMPONENT:
@@ -470,14 +474,17 @@ class Comparison:
         self.refuse_conflict(new, name, was and now, place)
         if not now and (not CAN_RESET.fullmatch(name) or name in new.declared):
             raise Cold(f"{place} has no value any more")
-        self.add(new, "set", used, path=name, code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal),
-                 others=sorted(self.now.files.find_alias_names(new, name)))
+        self.add(new, "set", used, path=name, code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal))
 
     def refuse_conflict(self, node, name, is_there, place):
         files = self.now.files
         if not files.is_safe(node, name):
             raise Cold(f"{place} does more than to change what a person sees")
         files.refuse_conflict(node, name, self.find_place(node))
+        paths = files.find_paths(node, name)
+        if is_bound(paths, self.bound):
+            raise Cold(f"code can give {name} a binding")
+        self.paths |= paths
         if not is_there and any(overlap(name, other) for base in files.list_bases(node) for other in base.values):
             raise Cold(f"{place} can also have a value in {node.type}")
 
@@ -638,6 +645,8 @@ class Hot:
         self.version, self.docs, self.plain, self.now = 0, {}, set(), None
         # The names of functions that code on its own can call only since an update. The open files do not tell when these run.
         self.hidden = set()
+        # The names of the values that updates set. A late object first gets the values of the code that makes it, and then those.
+        self.paths = set()
         # Whether the app that runs came from the files in `running`.
         self.is_open = False
         # What the last `prepare` changed in `running`, for an app that stays when its next version does not start.
@@ -653,7 +662,7 @@ class Hot:
 
     def prepare(self):
         """Write all the files for a new start of the app. The time of a file tells Qt whether it is still correct."""
-        self.is_open, self.version, self.hidden, self.before, names = False, 0, set(), {}, self.list_names()
+        self.is_open, self.version, self.hidden, self.paths, self.before, names = False, 0, set(), set(), {}, self.list_names()
         has_new_font = any((self.running / name).is_file() and not cmp(self.folder / name, self.running / name)
                            for name in names if name.endswith(FONTS))
         if has_new_font:
@@ -759,11 +768,17 @@ class Hot:
             if name == self.entry and (lost := gone & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, gone | made)
+        if is_bound(self.paths, new.traces.bound - self.now.traces.bound | new.files.keys - self.now.files.keys):
+            raise Cold("code can now also give a value that an update set")
+        # An item that moved to another place in the files is also made again.
+        if any(change.bound and change.gone for change in changes.values()) and any(change.made for change in changes.values()):
+            raise Cold("code can give the changed part a binding")
         for name, change in changes.items():
             if name.endswith(SCRIPTS) and change.jobs:
                 refuse_worker(new.docs, name)
         for name in pictures:
             refuse_drawn(new.docs, name)
+        self.paths = self.paths.union(*(change.paths for change in changes.values()))
         return Update(new, {"version": self.version, "files": {name: change.jobs for name, change in changes.items() if change.jobs},
                             "readers": {name: [*change.list_readers()] for name, change in changes.items() if change.jobs}, "pictures": pictures, "hasKeeper": has_keeper})
 

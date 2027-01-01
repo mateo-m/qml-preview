@@ -22,6 +22,7 @@ LOOKS = set("""
     antialiasing bottomLeftRadius bottomRightRadius clip color duration easing enabled fillMode linkColor opacity placeholderTextColor radius renderType
     rotation scale selectedTextColor selectionColor smooth style styleColor topLeftRadius topRightRadius transformOrigin z
 """.split())
+FONT = {"bold", "capitalization", "family", "italic", "letterSpacing", "pixelSize", "pointSize", "strikeout", "styleName", "underline", "weight", "wordSpacing"}
 PICTURE_TYPES = {"AnimatedImage", "BorderImage", "Image"}
 # Which anchors, together, set a value.
 OWNERS = {
@@ -34,6 +35,15 @@ OWNERS = {
 def overlap(name, other):
     """Whether two paths can set one value: `font` and `font.bold`. An empty one is any value."""
     return not name or not other or f"{name}.".startswith(f"{other}.") or f"{other}.".startswith(f"{name}.")
+
+
+def is_bound(paths, bound):
+    """Whether code gives a value a binding. `paths` has all the names of the value."""
+    names = {name for path in paths for name in path.split(".")}
+    if any(path.endswith("font") for path in paths):
+        # `var font = label.font; font.bold = Qt.binding(...)`
+        names |= FONT
+    return any(name.rpartition(".")[2] in names or any(overlap(path, name) for path in paths) for name in bound)
 
 
 def read_alias(node, name):
@@ -113,7 +123,6 @@ class Files:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
             self.keys |= {token.text[1:-1] for doc in docs.values() for token in doc.tokens if token.kind == "text" and token.text[1:-1].isidentifier()}
-        self.hides_binding = any(region.hides_binding for doc in docs.values() for region in list_regions(doc))
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""
@@ -188,22 +197,20 @@ class Files:
                             rest = name[len(path):].lstrip(".")
                             yield owner, alias, f"{alias}.{rest}" if rest else alias
 
-    def find_alias_names(self, node, name):
-        """The other names that a value has through aliases."""
+    def find_paths(self, node, name):
+        """All the names of a value, also those that it has through aliases."""
         paths, todo, seen = {name}, [(node, name)], set()
         while todo:
             for part, path in self.list_origins(*todo.pop(), set()):
-                paths.add(path)
+                paths |= {path, *({"font"} & {*part.declared.get(path, "").split()})}
                 for owner, alias, outer in self.list_aliases(part, path):
                     if (owner, alias) not in seen:
                         seen.add((owner, alias))
                         todo.append((owner, outer))
-        return {part for path in paths for part in path.split(".")} - {*name.split(".")}
+        return paths
 
     def refuse_conflict(self, node, name, place, seen=()):
         """A value that something else also sets can now have that other value."""
-        if self.hides_binding:
-            raise Cold(f"code can give {name} at {place} a binding")
         users = [*self.list_users(node)]
         places = [*((user, name) for user in users), *self.list_origins(node, name, set())]
         for owner, own in places:

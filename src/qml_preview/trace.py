@@ -4,7 +4,6 @@ A binding runs again when a value that it reads changes. Other code does not. Th
 code, `enter`, and never touches what comes after it. `runtime.js` then knows which code ran already: a change of that code
 needs a new start of the app.
 """
-import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -84,11 +83,8 @@ class Region:
     sets: set = field(default_factory=set)
     # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
     gives: set = field(default_factory=set)
-    # Each call of `Qt.binding`: where its argument starts and ends, the names in front of it, and the code of the object there. For
-    # `card.title = Qt.binding(...)`, these are `["card", "title"]` and `card`.
-    binds: list = field(default_factory=list)
-    # Whether it can call `Qt.binding` by another name.
-    hides_binding: bool = False
+    # The names that it gives a binding, each with the one in front of it: `card.title = Qt.binding(...)`. It is "" for a name that it does not tell.
+    bound: set = field(default_factory=set)
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
     # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
@@ -170,6 +166,9 @@ class Reader:
         region.starts = self.values
         for word in re.findall(r"[\w$]+", params):
             self.places[word].append((0, len(self.tokens)))
+            if word == "Qt":
+                # A parameter can have a binding as its first value.
+                region.bound.add("")
         for at in range(len(self.tokens)):
             self.read(at)
 
@@ -282,24 +281,34 @@ class Reader:
                 # `{ [name]: 5 }` and `{ ...values }` do not name it.
                 yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
 
-    def read_binding(self, at):
-        """Reads each use of `Qt`, at `at`. Only its function `binding` lets code give a binding."""
+    def read_name(self, at):
+        """The last name of what ends at `at`: `b` of `a.b` and of `a["b"]`, or "" for one that the code does not tell."""
+        if self.text(at) == "]" and self.pairs.get(at) == at - 2 and self.tokens[at - 1].kind == "text":
+            at -= 1
+        elif at < 0 or self.tokens[at].kind != "word":
+            return ""
+        return "" if "\\" in self.text(at) else self.text(at).strip("\"'")
+
+    def find_bound(self, at):
+        """The name that gets a binding from the `Qt` at `at`, or None without a binding."""
         is_plain = self.text(at + 1) in (".", "?.")
         if is_plain and self.text(at + 2) != "binding" or self.text(at - 1) == "typeof":
-            return
-        if not is_plain or self.text(at + 3) != "(":
-            self.region.hides_binding = True
-            return
-        names, first = [], at
-        while first >= 2 and self.tokens[first - 2].kind == "word" and self.text(first - 1) == ("." if names else "="):
-            first -= 2
-            names.insert(0, self.text(first))
-        # A name of this code, or of a script, is not the one of the property that gets the binding later.
-        if first == at or self.is_member(first) or len(names) == 1 and (self.is_local(first) or not self.region.node):
-            names = []
-        # A font is not an object.
-        holder = names[:-2 if names[-2:-1] == ["font"] else -1]
-        self.region.binds.append((self.tokens[at + 3].end, self.tokens[self.pairs[at + 3]].start, names, ".".join(holder)))
+            return None
+        if not is_plain or self.text(at + 3) != "(" or self.text(at - 1) != "=":
+            return ""
+        name, holder = self.read_name(at - 2), self.pairs.get(at - 2, at - 3) - 1
+        if self.text(at - 2) != "]" and not self.is_member(at - 2):
+            # A name of this code, or of a script, is not the one of the property that gets the binding later.
+            return "" if self.is_local(at - 2) or not self.region.node else name
+        # `a.text = b.text = Qt.binding(...)`, or a function that gives the binding back.
+        before = at - 2
+        while before >= 0 and self.text(before) not in ("(", "[", "{", ",", ";"):
+            if self.text(before) == "=":
+                return ""
+            if self.tokens[before].is_on_new_line:
+                break
+            before = self.pairs.get(before, before) - 1
+        return "" if not name or self.is_own(holder) else f"{self.read_name(holder)}.{name}".lstrip(".")
 
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""
@@ -316,6 +325,9 @@ class Reader:
             if name == "=" and (self.is_member(at - 1) or self.text(at - 1) == "]"):
                 region.sets.add(self.text(at - 1 if self.is_member(at - 1) else at - 2).strip("\"'"))
             return
+        if token.kind == "text" and "Qt.binding" in name:
+            # `Qt.createQmlObject("...")`
+            region.bound.add("")
         if token.kind == "text" and before == "[":
             # `this["text"]`
             region.words.add(name[1:-1])
@@ -326,8 +338,8 @@ class Reader:
         region.words.add(name)
         if name in KEYWORDS:
             return
-        if name == "Qt":
-            self.read_binding(at)
+        if name == "Qt" and (bound := self.find_bound(at)) is not None:
+            region.bound.add(bound)
         is_member, is_call = before in (".", "?."), after == "("
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
@@ -439,6 +451,8 @@ class Traces:
         while more := {name for name, parts in self.functions.items() if name not in self.effects and any(part.words & self.effects for part in parts)}:
             self.effects |= more
         self.data = find_data(docs)
+        # A plain object can give its binding to a property of any name.
+        self.bound = {"" if name.rpartition(".")[0] in self.data else name for region in regions for name in region.bound}
         # The names of functions that can run for code that runs on its own.
         self.tracked, new = set(), set()
         for region in regions:
@@ -492,8 +506,6 @@ class Traces:
         """Our calls in the code of a file, as the arguments of `Text.wrap`."""
         for region in list_regions(doc):
             ours = find_runtime(region.node) if doc.root else f"{names.script}_()"
-            for start, end, given, holder in region.binds:
-                yield start, end, f"{ours}.bind({json.dumps(given)}, {holder or 'null'}, ", ")"
             if region.can_repeat and not self.does_more(region):
                 yield from wrap_start(region, f"{ours}.enterPaint({names.id(region.node)})")
             elif region.name in self.tracked if region.kind == "function" else region.kind == "handler" and self.runs_alone(region):

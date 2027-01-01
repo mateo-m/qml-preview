@@ -6,7 +6,7 @@
 var isFirst = !JSON.qmlPreview || JSON.qmlPreview.isIdle;
 var shared = !isFirst && JSON.qmlPreview || (JSON.qmlPreview = {
 	readTexts: readTexts, show: show, takePicture: takePicture, press: press, keep: keep, askKeeper: askKeeper, readPlace: readPlace, setPlace: setPlace,
-	makeCodes: makeCodes, open: open, openScript: openScript, enter: enter, enterPaint: enterPaint, bind: bind, update: update,
+	makeCodes: makeCodes, open: open, openScript: openScript, enter: enter, enterPaint: enterPaint, update: update,
 	// False while an update runs: a new value must then be there at once.
 	get isMoving() { return !still.count; }
 });
@@ -201,61 +201,6 @@ function enterPaint(canvas) {
 	if (canvases.indexOf(canvas) < 0) canvases.push(canvas);
 }
 
-// What code gave a binding, each with the names in front of `Qt.binding`, or none where code can give it to a property of any name.
-var bound = [];
-var mostBound = 1000;
-
-// Qt calls the function of a binding with the object that has the binding as `this`. With `values.title = Qt.binding(...)`, a plain object has it
-// first, and code can give it to a property of any name.
-function bind(names, holder, give) {
-	var own = names.length < 2 || isObject(holder) ? names : [];
-	var last;
-
-	if (typeof give !== "function") return give;
-
-	return function () {
-		if (this !== last) {
-			last = this;
-			bound.push({ object: last, names: own });
-			if (bound.length > mostBound) {
-				dropDeleted();
-				mostBound = 2 * bound.length + 1000;
-			}
-		}
-		return give.apply(this, arguments);
-	};
-}
-
-function dropDeleted() {
-	bound = bound.filter(function (one) { return isObject(one.object); });
-}
-
-function isBound(object, job) {
-	var parts = job.path.split(".");
-
-	return bound.some(function (one) {
-		function isNamed(name) { return !one.names.length || one.names.indexOf(name) >= 0; }
-
-		// An alias belongs to another object.
-		if (job.others.some(isNamed)) return true;
-		// So do the values of `anchors` and `Layout`.
-		return one.object === object ? parts.some(isNamed) : parts.length > 1 && !(parts[0] in one.object) && parts.every(isNamed);
-	});
-}
-
-function refuseBound(items) {
-	var objects = new Set(bound.map(function (one) { return one.object; }));
-	// Nothing tells which item has an attached object, such as `Layout`.
-	var isHeld = bound.some(function (one) { return /^[A-Z]/.test(one.names[one.names.length - 2]); });
-
-	items.forEach(function look(item) {
-		if (isHeld || !item) return;
-		isHeld = [item, item.anchors, item.border].some(function (object) { return objects.has(object); });
-		[item.children, item.resources, item.contentItem && [item.contentItem]].forEach(function (parts) { if (parts) list(parts).forEach(look); });
-	});
-	if (isHeld) throw Error("code gave the changed part a binding");
-}
-
 function find(unit, place) {
 	var object = unit.parts[place.uid] || unit.run("typeof " + place.id + " === 'undefined' ? null : " + place.id);
 
@@ -327,8 +272,6 @@ var jobs = {
 		if (hasOwner(object, job.path)) throw Error("what is around it can set its " + job.path);
 		if (name === "text" && "cursorPosition" in object && !object.readOnly) throw Error("a person can change the text of an input");
 
-		if (isBound(object, job)) throw Error("code gives " + job.path + " a binding");
-
 		if (job.code) {
 			var give = read(unit, job, object);
 			var value = job.isLiteral ? give() : undefined;
@@ -372,7 +315,6 @@ var jobs = {
 		if (old && !isItem(old)) throw Error("only an item can go");
 		// Qt would find an error in it only after the first changes.
 		if (job.made) job.known.forEach(function (file) { readTypes(unit, file[0], file[1]); });
-		if (bound.length) refuseBound(old ? [old] : job.name ? hasRows(parent) ? listRows(parent) : [parent] : []);
 		// The keeper can put these back after a new start.
 		if (update.hasKeeper && (old ? [old] : job.name ? listRows(parent) : []).some(holdsWork)) throw Error("the changed part holds the work of a person");
 
@@ -464,16 +406,12 @@ function isRepeater(object) {
 	return "itemAt" in object && !("contentX" in object);
 }
 
-function hasRows(view) {
-	return isRepeater(view) || view.contentItem || "item" in view;
-}
-
 function listRows(view) {
 	var rows = [];
 
 	if (isRepeater(view)) for (var at = 0; at < view.count; at++) rows.push(view.itemAt(at));
 	else if (view.contentItem) rows = list(view.contentItem.children);
-	else if (hasRows(view)) rows.push(view.item);
+	else if ("item" in view) rows.push(view.item);
 	else throw Error("the changed part can hold the work of a person");
 
 	return rows.filter(Boolean);
@@ -552,7 +490,6 @@ function change(page, owners, all) {
 		var work = [];
 
 		still.count = 1;
-		dropDeleted();
 		all.forEach(function (update) {
 			owners.forEach(function (owner) {
 				if (update.version <= owner.version) return;
