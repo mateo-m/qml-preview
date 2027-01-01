@@ -1,9 +1,11 @@
+from time import monotonic, sleep
+
 from qml_preview.check import open_hidden
 from qml_preview.qt import QtCore
 
 # Counts its builds, and puts the words of `src/words.txt` in a QML file of the app.
 BUILD = """
-import json, pathlib, sys, time
+import json, pathlib, shutil, sys, time
 builds = 0
 for _ in sys.stdin:
     builds += 1
@@ -19,6 +21,11 @@ for _ in sys.stdin:
     if words == "slow":
         (out / "slow").touch()
         time.sleep(30)
+    if words == "clear":
+        shutil.rmtree(out)
+        pathlib.Path("cleared").touch()
+        time.sleep(1)
+        out.mkdir()
     if words.startswith("bad"):
         print("Bad words", file=sys.stderr)
         answer = {"ok": False, "problem": {"message": "These words are bad", "file": "src/words.txt", "line": 1, "column": 5}}
@@ -114,6 +121,23 @@ def test_a_preview_that_closes_during_a_build_shows_no_problem(app, capfd):
         app.write("src/words.txt", "slow")
         check.wait_until((app.folder / "out/slow").exists, "No build")
     QtCore.QCoreApplication.processEvents()
+    assert "update failed" not in capfd.readouterr().err
+
+
+def test_a_build_waits_until_the_window_has_the_files_of_the_last_one(app, capfd):
+    def wait_while_the_window_is_busy(condition, seconds):
+        end = monotonic() + seconds
+        while not condition() and monotonic() < end:
+            sleep(0.02)
+
+    prepare(app)
+    with open_hidden(app.folder) as check:
+        built = app.folder / "out/Words.qml"
+        app.write("src/words.txt", "bye")
+        wait_while_the_window_is_busy(lambda: "bye" in built.read_text(), 20)
+        app.write("src/words.txt", "clear")
+        wait_while_the_window_is_busy((app.folder / "cleared").exists, 1)
+        check.wait_for_text("clear, build 3")
     assert "update failed" not in capfd.readouterr().err
 
 

@@ -27,6 +27,9 @@ class Live(QtCore.QObject):
     def __init__(self, config, parent):
         super().__init__(parent)
         self.config, self.stop, self.built = config, Event(), None
+        # Whether the window is done with the last version. Until then, a build must not replace its files.
+        self.is_taken = Event()
+        self.is_taken.set()
         self.keep = Sources()
         build = config.build
         self.restarts = build.restart if build else ()
@@ -40,6 +43,8 @@ class Live(QtCore.QObject):
 
     def close(self):
         self.stop.set()
+        # In this order: the thread looks at `stop` after this wait.
+        self.is_taken.set()
         if self.builder:
             self.builder.close()
         self.thread.join()
@@ -64,6 +69,10 @@ class Live(QtCore.QObject):
         for changes in watch(*tops, watch_filter=self.is_source, stop_event=self.stop, step=20, rust_timeout=100, yield_on_timeout=True):
             if is_first or changes:
                 is_first = False
+                self.is_taken.wait()
+                self.is_taken.clear()
+                if self.stop.is_set():
+                    break
                 self.update([Path(path) for _, path in changes])
         # `close` can come just before a build starts the command.
         if self.builder:

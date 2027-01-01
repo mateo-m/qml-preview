@@ -159,6 +159,8 @@ class Preview(QtCore.QObject):
         except Broken as broken:
             if self.is_open():
                 self.show_problem(broken.problem)
+        finally:
+            self.live.is_taken.set()
 
     def recover(self):
         """A program ends before its next version starts, and Qt finds some errors only while an app starts."""
