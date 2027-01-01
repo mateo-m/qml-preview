@@ -899,7 +899,10 @@ BANNER = "import QtQuick 2.15\nItem { property Text contentItem: Text { text: 'o
      "Binding { target: label; property: 'text'; value: root.word }", {}),
     ("Banner { id: banner } states: State { when: true; PropertyChanges { target: banner; contentItem.text: root.word } }", {"Banner.qml": BANNER}),
     ("Banner { id: banner } Binding { target: banner; property: 'contentItem.text'; value: root.word }", {"Banner.qml": BANNER}),
-    ("Banner { contentItem.text: root.word }", {"Banner.qml": BANNER})])
+    ("Banner { contentItem.text: root.word }", {"Banner.qml": BANNER}),
+    # Code sends the state to another label.
+    ("Text { id: other } Text { id: label; text: 'old' } Component.onCompleted: { changes.target = label; still.when = true }\n"
+     "states: State { id: still; PropertyChanges { id: changes; target: other; text: root.word } }", {})])
 def test_a_value_that_something_else_sets_through_another_name_stays(app, body, files):
     write_app(app, f"Item {{ id: root; property string word: 'first'; {body} }}", files)
     file = "Banner.qml" if files else "main.qml"
@@ -919,10 +922,25 @@ def test_an_item_that_qt_moved_stays_there(app, lines):
         assert save(check, app, "main.qml", "x: 5\n", "x: 6\n").startswith("opened again: ")
 
 
-def test_a_state_of_one_item_keeps_hot_updates_of_the_others(app):
-    write_app(app, "Item { Text { id: title; text: 'a' } Text { id: label; text: 'old' }\nstates: State { PropertyChanges { target: title; text: 'b' } } }", {})
+@pytest.mark.parametrize("lines", [
+    # The `border` in a row is not the one of the frame.
+    ["Rectangle {", "id: frame", "border.width: 2 }", "ListView {", "model: 1", "delegate: Item { Rectangle { id: border } } }",
+     "property alias seen: frame.border.width", "states: State {", "when: true", "PropertyChanges {", "target: frame", "border.width: root.size } }"],
+    ["property alias seen: box.opacity", "Item {", "property QtObject up: QtObject { property Item indicator: box }", "Rectangle {", "id: box", "opacity: 2 }",
+     "id: control }", "Binding {", "target: control", "property: 'up.indicator.opacity'", "value: root.size }"]])
+def test_a_grouped_value_that_something_else_sets_stays(app, lines):
+    write_app(app, "\n".join(["Item {", "id: root", "property real size: 0.5", *lines, "}"]), {})
+    with open_hidden(app.folder) as check:
+        before = check.evaluate("seen")
+        assert save(check, app, "main.qml", ": 2 }", ": 0.9 }").startswith("opened again: ")
+        assert check.evaluate("seen") == before
+
+
+def test_a_state_keeps_hot_updates_of_other_values(app):
+    write_app(app, "Item { Text { id: title; text: 'old' }\nRectangle { border.width: 2; width: 5 } states: State { PropertyChanges { target: title; opacity: 0.5 } } }", {})
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        assert save(check, app, "main.qml", "width: 5", "width: 6") == HOT
 
 
 @pytest.mark.parametrize("line", ["var platform = Qt; platform.include('parts.inc')", "Qt['include']('parts.inc')", "(Qt).include('parts.inc')"])

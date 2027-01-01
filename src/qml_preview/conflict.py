@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 
-from .trace import HOLDS_COMPONENT, is_unit, list_around, list_regions, read_type, takes_component
+from .trace import is_unit, list_around, list_regions, read_type
 
 
 class Cold(Exception):
@@ -64,63 +64,37 @@ def list_text(node, *names):
             yield from re.split(r"\s*,\s*", value.text[1:-1].strip()) if value.is_literal and "\\" not in value.text else [""]
 
 
-def find_scope(node):
-    """The object around it that has the ids of its code. A state, a binding or an animation is a component of its own only in a place for one."""
-    return next(part for part in list_around(node) if is_unit(part) and not (
-        part.role == "value" and read_type(part.parent) not in HOLDS_COMPONENT and re.fullmatch(r"State|Transition|Binding|\w*(Changes?|Action|Animation|Animator)", read_type(part))))
-
-
-def find_object(doc, node, name):
-    """The object that the code of `node` finds by an id, or None for one that we do not know. Only an id of the same component is sure to come
-    before each property with its name."""
-    scope = find_scope(node)
-    return next((other for other in doc.nodes if other.id == name and find_scope(other) is scope), None)
-
-
 def list_tails(path, declared):
     """What is left of a path after each object that can be in it: `text` of `contentItem.text`. `declared` has the names of the app."""
     first, _, rest = path.partition(".")
-    while rest and (first in declared or first not in GROUPS and not first[:1].isupper()):
+    # `up.indicator.opacity` and `ScrollBar.vertical.opacity` have an object after the group.
+    while rest and (first in declared or "." in rest or first not in GROUPS and not first[:1].isupper()):
         yield rest
         first, _, rest = rest.partition(".")
 
 
-def find_target(doc, node):
-    return find_object(doc, node, node.values["target"].text) if "target" in node.values else None
-
-
 def find_setters(doc, list_bases):
-    """What the states, bindings and animations of a file set: the object, or None for one that we do not know, and the path."""
+    """The paths that the states, bindings and animations of a file set. It does not say in which object, because nothing tells that for sure: code can
+    change a `target`, and its id can be another object in a delegate."""
     for node in doc.nodes:
         # `component Fallback: Binding {}`. The app can also have another type with the name of one of Qt, in a folder that this file does not use.
         kinds = {read_type(part) for part in (node, *list_bases(node))}
-        setters = kinds & {"PropertyChanges", "AnchorChanges", "Binding"}
         for kind in kinds & MOVERS.keys():
-            for path in MOVERS[kind]:
-                yield find_target(doc, node), path
-        if setters and not node.on:
-            target = find_target(doc, node)
-            paths = [*list_text(node, "property")] if "Binding" in setters else []
-            for name in node.values:
-                first, _, rest = name.partition(".")
-                if rest and (first in doc.ids or "target" not in node.values):
-                    # `Binding { box.width: 50 }` of Qt 6.
-                    yield find_object(doc, node, first), rest
-                elif setters != {"Binding"} and name not in ("explicit", "restoreEntryValues", "target"):
-                    paths.append(name)
-            for path in paths:
-                yield target, path
-        elif node.on or any(re.search("Anim|Action$", kind) for kind in kinds):
-            around = [*list_around(node)]
-            if any(read_type(part) in ("Behavior", "Transition") for part in around):
-                continue
-            if node.on:
-                yield node.parent, node.on
-            elif not any(part.on for part in around):
-                paths = [*list_text(node, "property", "properties")] or [
-                    kind.removesuffix("Animator").lower() for kind in kinds if kind.endswith("Animator")]
-                for path in paths:
-                    yield find_target(doc, node), path
+            yield from MOVERS[kind]
+        if node.on:
+            yield from () if "Behavior" in kinds else [node.on]
+            continue
+        if "Binding" in kinds:
+            yield from list_text(node, "property")
+        if setters := kinds & {"PropertyChanges", "AnchorChanges", "Binding"}:
+            # `Binding { box.width: 50 }` of Qt 6 has the id before the point.
+            yield from (name for name in node.values if "." in name or setters != {"Binding"} and name not in ("explicit", "restoreEntryValues", "target"))
+        elif any(re.search("Anim|Action$", kind) for kind in kinds):
+            # What these change in a `Behavior` or a `Transition` ends at the value of the object or of a state, unless they have their own end.
+            is_inside = any(read_type(part) in ("Behavior", "Transition") for part in list_around(node))
+            if not is_inside or node.values.keys() & {"target", "targets"} and node.values.keys() & {"to", "value"}:
+                yield from list_text(node, "property", "properties")
+                yield from (kind.removesuffix("Animator").lower() for kind in kinds if kind.endswith("Animator"))
 
 
 class Files:
@@ -139,15 +113,12 @@ class Files:
                     name for name, component in node.parent.components.items() if component is node}
                 for name in self.names[node]:
                     self.roots[name].append(node)
-        nodes, self.setters = [node for doc in docs.values() for node in doc.nodes], []
-        # An object in a type that takes a component has ids of its own, and nothing in this file tells so.
-        is_unclear = any(takes_component(node) for node in nodes)
-        declared = {name for node in nodes for name in node.declared}
-        for doc in docs.values():
-            for target, path in find_setters(doc, self.list_bases):
-                self.setters += [(None if is_unclear else target, path), *((None, rest) for rest in list_tails(path, declared))]
-        # `Banner { contentItem.text: "x" }`
-        self.setters += [(None, rest) for node in nodes for name in node.values for rest in list_tails(name, declared)]
+        nodes = [node for doc in docs.values() for node in doc.nodes]
+        declared, ids = {name for node in nodes for name in node.declared}, {node.id for node in nodes}
+        found = {path for doc in docs.values() for path in find_setters(doc, self.list_bases)}
+        # A user can also set a value inside another one: `Banner { contentItem.text: "x" }`.
+        self.setters = found | {rest for path in found for rest in list_tails(path, declared | ids)} | {
+            rest for node in nodes for name in node.values for rest in list_tails(name, declared)}
         # In `property alias title: page.heading.text`, any object can be the `heading`. These have the name after each such value.
         self.deep_aliases = [(node, name, rest) for node in nodes for name in node.aliases for rest in list_tails(read_alias(node, name)[1], declared)]
         if "" in self.keys:
@@ -249,7 +220,7 @@ class Files:
         users = [*self.list_users(node)]
         places = [*((user, name) for user in users), *self.list_origins(node, name, set())]
         for owner, own in places:
-            if any((target is owner or target is None) and overlap(own, path) for target, path in self.setters):
+            if any(overlap(own, path) for path in self.setters):
                 raise Cold(f"{name} at {place} also changes in a state, a binding or an animation")
             anchors = {path.partition(".")[2] for path in owner.values if path.startswith("anchors.")}
             if any(needed <= anchors for needed in OWNERS.get(own, ())):

@@ -56,8 +56,8 @@ def read_escapes(text):
     """A text with its letters in place of `\\x62`, `\\u0062`, `\\u{62}` and `\\i`."""
     def read(found):
         code = found[1] or found[2] or found[3]
-        return chr(int(code, 16)) if code else " " if found[4] in "bfnrtv\n" else found[4]
-    return re.sub(r"\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{0*([\da-fA-F]{1,4})\}|(.))", read, text, flags=re.DOTALL)
+        return chr(int(code, 16)) if code else {"\n": "", "\r\n": ""}.get(found[4], " " if found[4] in "bfnrtv" else found[4])
+    return re.sub(r"\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{0*([\da-fA-F]{1,4})\}|(\r\n|.))", read, text, flags=re.DOTALL)
 
 
 def is_handler(name):
@@ -170,7 +170,7 @@ class Reader:
 
     def __init__(self, doc, region, params):
         self.doc, self.region, self.tokens = doc, region, doc.find_tokens(region.start, region.end)
-        self.params = {*re.findall(r"[\w$]+", params)}
+        self.params = {*re.findall(r"[\w$]+", read_escapes(params))}
         self.pairs = pair_brackets(self.tokens)
         self.places = find_locals(self.tokens, self.pairs)
         region.locals = {*self.places}
