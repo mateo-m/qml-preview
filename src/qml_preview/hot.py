@@ -24,7 +24,7 @@ from pathlib import Path
 from shutil import copyfile, rmtree
 from zlib import crc32
 
-from .conflict import Bound, Cold, Files, overlap
+from .conflict import Cold, Files, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -411,12 +411,11 @@ class Comparison:
         try:
             self.pair(old, new)
         except Cold as reason:
-            if isinstance(reason, Bound):
-                raise
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
             try:
-                self.was.files.refuse_bound(old)
+                if self.was.files.hides_binding:
+                    raise
                 self.refuse_running(self.was, old)
                 if name or read_type(new.parent) in HOLDS_COMPONENT:
                     self.make(new, (), name=name or "delegate")
@@ -471,7 +470,8 @@ class Comparison:
         self.refuse_conflict(new, name, was and now, place)
         if not now and (not CAN_RESET.fullmatch(name) or name in new.declared):
             raise Cold(f"{place} has no value any more")
-        self.add(new, "set", used, path=name, code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal))
+        self.add(new, "set", used, path=name, code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal),
+                 others=sorted(self.now.files.find_alias_names(new, name)))
 
     def refuse_conflict(self, node, name, is_there, place):
         files = self.now.files

@@ -4,6 +4,7 @@ A binding runs again when a value that it reads changes. Other code does not. Th
 code, `enter`, and never touches what comes after it. `runtime.js` then knows which code ran already: a change of that code
 needs a new start of the app.
 """
+import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -83,8 +84,11 @@ class Region:
     sets: set = field(default_factory=set)
     # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
     gives: set = field(default_factory=set)
-    # The paths that it gives a binding: `["card", "title"]` for `card.title = Qt.binding(...)`, with "" for a part that it hides.
+    # Each call of `Qt.binding`: where its argument starts and ends, the names in front of it, and the code of the object there. For
+    # `card.title = Qt.binding(...)`, these are `["card", "title"]` and `card`.
     binds: list = field(default_factory=list)
+    # Whether it can call `Qt.binding` by another name.
+    hides_binding: bool = False
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
     # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
@@ -279,41 +283,23 @@ class Reader:
                 yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
 
     def read_binding(self, at):
-        """Reads each use of `Qt`, at `at`. Only its function `binding` lets code give a binding, thus one that the code hides gives any name."""
+        """Reads each use of `Qt`, at `at`. Only its function `binding` lets code give a binding."""
         is_plain = self.text(at + 1) in (".", "?.")
         if is_plain and self.text(at + 2) != "binding" or self.text(at - 1) == "typeof":
             return
-        self.region.binds += self.list_receivers(at) if is_plain and self.text(at + 3) == "(" else [[""]]
-
-    def list_receivers(self, at, seen=()):
-        """The paths that get the value at `at`, also through a variable of this code."""
-        last = at - 2
-        if self.text(at - 1) == "=" and last >= 0 and self.tokens[last].kind == "word":
-            path = [self.text(last)]
-            while self.is_member(last):
-                last -= 2
-                path.insert(0, self.text(last))
-            name = path[0]
-            if self.is_own(last):
-                return [[""]]
-            if self.tokens[last].kind != "word" or len(path) > 1 and self.is_local(last):
-                return [["", *path[1:]]]
-            if not self.is_local(last):
-                return [path if len(path) > 1 or self.region.node else [""]]
-            uses = [use for use, token in enumerate(self.tokens) if token.text == name and token.kind == "word" and use != last
-                    and not self.is_member(use) and not (self.text(use + 1) == ":" and self.text(use - 1) in ("{", ","))]
-            return [[""]] if name in seen else [path for use in uses for path in self.list_receivers(use, (*seen, name))]
-        if self.text(at - 1) == ":" and self.text(at - 3) in ("{", ",") and (creator := self.find_creator(at)):
-            # The others can also get an item that is there already.
-            return [["item" if creator in ("createObject", "incubateObject", "setSource") else "", self.text(last).strip("\"'")]]
-        return [[""]]
-
-    def find_creator(self, at):
-        """The one of `CREATORS` that has the code at `at` right in the first values of a new object, or ""."""
-        around = sorted((first for first, end in self.pairs.items() if first < at < end), reverse=True)
-        outer = next((first for first in around[1:] if self.text(first) != "["), 0)
-        is_there = around and self.text(around[0]) == "{" and self.text(outer) == "(" and self.text(outer - 1) in CREATORS
-        return self.text(outer - 1) if is_there else ""
+        if not is_plain or self.text(at + 3) != "(":
+            self.region.hides_binding = True
+            return
+        names, first = [], at
+        while first >= 2 and self.tokens[first - 2].kind == "word" and self.text(first - 1) == ("." if names else "="):
+            first -= 2
+            names.insert(0, self.text(first))
+        # A name of this code, or of a script, is not the one of the property that gets the binding later.
+        if first == at or self.is_member(first) or len(names) == 1 and (self.is_local(first) or not self.region.node):
+            names = []
+        # A font is not an object.
+        holder = names[:-2 if names[-2:-1] == ["font"] else -1]
+        self.region.binds.append((self.tokens[at + 3].end, self.tokens[self.pairs[at + 3]].start, names, ".".join(holder)))
 
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""
@@ -506,6 +492,8 @@ class Traces:
         """Our calls in the code of a file, as the arguments of `Text.wrap`."""
         for region in list_regions(doc):
             ours = find_runtime(region.node) if doc.root else f"{names.script}_()"
+            for start, end, given, holder in region.binds:
+                yield start, end, f"{ours}.bind({json.dumps(given)}, {holder or 'null'}, ", ")"
             if region.can_repeat and not self.does_more(region):
                 yield from wrap_start(region, f"{ours}.enterPaint({names.id(region.node)})")
             elif region.name in self.tracked if region.kind == "function" else region.kind == "handler" and self.runs_alone(region):
