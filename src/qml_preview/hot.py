@@ -24,7 +24,7 @@ from pathlib import Path
 from shutil import copyfile, rmtree
 from zlib import crc32
 
-from .conflict import Cold, Files, overlap
+from .conflict import LOOKS, Cold, Files, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -58,6 +58,9 @@ NOT_MOVABLE = {"arguments", "await", "eval", "super", "this", "yield"}
 PARTS = 10_000_000
 # What keeps the work of a person.
 INPUT = re.compile(r"CheckBox|ComboBox|RadioButton|Slider|SpinBox|Switch|Text(?:Area|Edit|Field|Input)")
+# What Qt computes from the other values.
+SIZES = {"childrenRect", "contentHeight", "contentWidth", "height", "implicitHeight", "implicitWidth", "lineCount", "paintedHeight", "paintedWidth", "truncated",
+         "width", "x", "y"}
 # To compare each changed neighbor with each other one takes time.
 MOST_CHANGES = 50
 
@@ -235,7 +238,7 @@ def align(old, new, place, holds_input):
             distances = [((old_words - words) + (words - old_words)).total() for old_words in was]
             others = min(distances[:at] + distances[at + 1:])
             if others < distances[at] or others == distances[at] and holds_input(changed[at][0][0]):
-                raise Cold(f"objects of {place} changed their order")
+                raise Cold(f"objects of {place} can have changed their order")
         return [(before[0], after[0]) for before, after in zip(old, new, strict=True)]
     size = min(len(old), len(new))
     first = next((at for at in range(size) if old[at][1] != new[at][1]), size)
@@ -493,6 +496,15 @@ class Comparison:
         if names := used & {node.id for node in nodes if node.id}:
             raise Cold(f"other parts of {self.file} use {min(names)}")
 
+    def refuse_missing(self, new):
+        """The open app keeps what a person typed if this comes before the first change. Where we do not see it, Qt does, and the app opens again."""
+        for node in new.walk():
+            if any(is_unit(part) for part in list_around(node) if part.start > new.start):
+                continue
+            parts = [node, *self.now.files.list_bases(node)]
+            if missing := {name for part in parts for name, header in part.declared.items() if "required" in header} - {name for part in parts for name in part.values}:
+                raise Cold(f"{self.find_place(node)} has no value for the required property {min(missing)}")
+
     def drop(self, old, parent):
         self.refuse_running(self.was, old)
         self.refuse_drop(old)
@@ -512,6 +524,8 @@ class Comparison:
             raise Cold(f"{place} is new, and {parent.type} puts its children where it wants")
         self.refuse_running(self.now, new)
         self.refuse_outside_use(new.walk(), new)
+        if not name:
+            self.refuse_missing(new)
         self.made += new.walk()
         for node in new.walk():
             self.count += 1
@@ -542,12 +556,18 @@ class Comparison:
 
     def list_readers(self):
         """The code that can use a changed value, also through bindings and functions. An object that comes after the update first has the old one."""
-        names = {job["path"].partition(".")[0] if job["do"] == "set" else job["trace"].partition("@")[0] for job in self.jobs if job["do"] != "make"}
-        regions = [(file, region, region.name.rpartition(".")[2]) for file, doc in self.now.docs.items() for region in list_regions(doc)]
-        while more := {name for _, region, name in regions if region.kind in ("binding", "function") and region.words & names} - names:
+        names = {"children", "data"} | SIZES if any(job["do"] == "make" for job in self.jobs) else set()
+        names |= {job["path"].partition(".")[0] if job["do"] == "set" else job["trace"].partition("@")[0] for job in self.jobs if job["do"] != "make"}
+        regions = [(file, region, region.name.partition(".")[0], region.name.rpartition(".")[2]) for file, doc in self.now.docs.items() for region in list_regions(doc)]
+        own = {name for doc in self.now.docs.values() for node in doc.nodes for name in (*node.declared, *node.functions)} | {name for doc in self.now.docs.values() for name in doc.functions}
+        more = names
+        while more:
+            if more - LOOKS - own:
+                names |= SIZES
+            more = {name for _, region, *parts in regions if region.kind in ("binding", "function") and region.words & names for name in parts} - names
             names |= more
-        signals = {f"on{name[0].upper()}{name[1:]}Changed" for name in names}
-        for file, region, name in regions:
+        signals = {f"on{name[0].upper()}{name[1:]}Changed" for name in names if name}
+        for file, region, _, name in regions:
             if region.kind in ("function", "handler") and (region.words & names or name in signals):
                 yield Names(file, 0).trace(region.node, region.name)
 
@@ -671,7 +691,9 @@ class Hot:
             change.compare()
             # Also in the files of their types.
             found = [*(part for version, nodes in ((self.now, change.gone), (new, change.made)) for node in nodes for part in version.files.walk(node)),
-                     *(part for node, _ in change.uses for part in (node, *new.files.list_bases(node)))]
+                     *(part for node, _ in change.uses for part in (node, *new.files.list_bases(node))),
+                     *(user for version, nodes in ((self.now, change.gone), (new, [*change.made, *(node for node, _ in change.uses)])) for node in nodes
+                       for user in version.files.list_users(node))]
             if self.is_program and any("objectName" in node.values for node in found):
                 raise Cold("the program can find the changed object by its name")
             # `evaluate` of a check sees the ids of the entry, and Qt cannot give an id to another object.

@@ -17,6 +17,11 @@ SAFE = set("""
     spacing style styleColor text textFormat topLeftRadius topPadding topRightRadius transformOrigin verticalAlignment verticalPadding visible width
     wrapMode x y z
 """.split())
+# Those of them that never change the size of something.
+LOOKS = set("""
+    antialiasing bottomLeftRadius bottomRightRadius clip color duration easing enabled fillMode linkColor opacity placeholderTextColor radius renderType
+    rotation scale selectedTextColor selectionColor smooth style styleColor topLeftRadius topRightRadius transformOrigin z
+""".split())
 PICTURE_TYPES = {"AnimatedImage", "BorderImage", "Image"}
 # Which anchors, together, set a value.
 OWNERS = {

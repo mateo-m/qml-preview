@@ -108,7 +108,7 @@ class ProgramPreview(Preview):
             self.restart()
         except RuntimeError as error:
             self.end_program()
-            raise Broken(describe(str(error))) from None
+            raise Broken(self.find_place(str(error).splitlines()) or describe(str(error))) from None
 
     def restart(self):
         place = None
@@ -121,7 +121,6 @@ class ProgramPreview(Preview):
         self.end_program()
         self.hot.prepare()
         self.start_program()
-        self.opened_keeper = self.read_keeper()
         self.debugger.evaluate(f"void Qt.createQmlObject('import QtQml 2.15; import \"qrc{OURS}runtime.js\" as Runtime; QtObject {{ property var it: Runtime.shared }}', this)", self.page)
         own = self.ask("readPlace")
         size = {name: own[name] for name in ("width", "height")}
@@ -194,7 +193,9 @@ class ProgramPreview(Preview):
             if found := next(filter(None, map(error.search, reversed(lines))), None):
                 url, row, column, message = found.groups()
                 path = url.removeprefix("qrc") if url.startswith("qrc") else QtCore.QUrl(url).toLocalFile()
-                return COPY.sub("", NEXT.sub("", path).removeprefix(self.root or "")), message, int(row or 0), int(column or 0)
+                if next_folder := NEXT.match(path):
+                    path = str(self.folder / path[next_folder.end():])
+                return COPY.sub("", path.removeprefix(self.root or "")), message, int(row or 0), int(column or 0)
         return None
 
     def find_place(self, lines):
@@ -212,10 +213,10 @@ class ProgramPreview(Preview):
                 # Qt 6 asks for `folder//File.qml`.
                 return read_file(self.folder / f"{path}/"[next_folder.end():].strip("/").replace("//", "/"))
             name = path[len(OURS):]
-            file = HERE / name
-            if self.config.keeper and f"{name}/".startswith("keeper/"):
-                file = self.config.keeper.parent / name[len("keeper/"):]
-            return read_file(file)
+            if not self.config.keeper or not f"{name}/".startswith("keeper/"):
+                return read_file(HERE / name)
+            file = self.config.keeper.parent / name[len("keeper/"):]
+            return self.keeper_text if file == self.config.keeper else read_file(file)
         entry = self.config.entry.as_posix()
         if self.root is None and path.endswith(f"/{entry}"):
             self.root = path.removesuffix(entry)

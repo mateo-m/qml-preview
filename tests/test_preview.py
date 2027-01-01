@@ -167,11 +167,14 @@ def test_new_and_deleted_files(app):
         check.wait_until(lambda: not check.problem and not check.sees("Extra"), "The deleted part stays")
 
 
-@pytest.mark.parametrize("more", ["", "; cache: false"])
-def test_a_changed_picture_replaces_the_old_one(app, more):
+@pytest.mark.parametrize(("name", "more"), [
+    ("dot.png", ""), ("dot.png", "; cache: false"), ("dot", ""), ("dot.png?v=1", ""), ("./dot.png#top", ""),
+    pytest.param("DOT.PNG", "", marks=pytest.mark.skipif(sys.platform != "win32", reason="Another file on this system")),
+])
+def test_a_changed_picture_replaces_the_old_one(app, name, more):
     picture = app.folder / "app/dot.png"
     make_dot(picture, "#ff0000")
-    app.change("app/main.qml", "    FocusScope {", f'    Image {{ id: dot; source: "dot.png"{more} }}\n    FocusScope {{')
+    app.change("app/main.qml", "    FocusScope {", f'    Image {{ id: dot; source: "{name}"{more} }}\n    FocusScope {{')
     with open_hidden(app.folder) as check:
         assert read_corner(check) == "#ff0000"
         make_dot(picture, "#0000ff")
@@ -241,6 +244,17 @@ def test_a_state_keeper_that_fails_does_not_hide_the_app(app, state):
         app.change("app/main.qml", '"Count "', '"Total "')
         check.wait_for_text("Total 0")
         check.wait_until(lambda: not check.preview.state, "The last picture stays over the app")
+
+
+@pytest.mark.parametrize("text", ["Item { property var app }", "QtObject { property var app; signal restored() }"])
+def test_a_state_keeper_that_is_not_one(app, text):
+    with open_hidden(app.folder) as check:
+        page, good = check.page, (app.folder / "preview/State.qml").read_text()
+        app.write("preview/State.qml", f"import QtQuick 2.15\n{text}\n")
+        assert wait_for_card(check)["message"] == "The state keeper must be an `Item` with `signal restored()`."
+        assert check.page is page
+        app.write("preview/State.qml", good)
+        check.wait_until(lambda: not check.problem, "The card stays")
 
 
 def test_a_change_of_the_state_keeper_is_followed(app):

@@ -61,6 +61,7 @@ function press(page, key) {
 
 function keep(page, url) {
 	shared.keeper = create(url, findScreen(page), { app: page });
+	if (!shared.keeper.restored) throw "The state keeper must be an `Item` with `signal restored()`.";
 	shared.keeper.restored.connect(function () { shared.isRestored = true; });
 }
 
@@ -236,7 +237,9 @@ function isLayout(item) {
 }
 
 // Whether a property that is `now` took the value. Qt leaves the old value there when the new one has a wrong type, and rounds a number for a whole one.
-function isTaken(now, value, isLiteral) {
+function isTaken(name, now, value, isLiteral) {
+	// They stay false as long as the item around this one is hidden or off.
+	if (/^(visible|enabled)$/.test(name) && now === false && value === true) return true;
 	if (typeof now === "number" || typeof now === "boolean") return typeof value === typeof now && (!isLiteral || value === now);
 	if (typeof now === "string") return typeof value === "string" || typeof value === "number";
 	// A color or an address. Objects of the app are not here, because a property that takes them also takes a text.
@@ -260,8 +263,6 @@ var jobs = {
 		if (job.code) {
 			var give = read(unit, job, object);
 			var value = job.isLiteral ? give() : undefined;
-
-			if (typeof value === "number" && typeof holder[name] === "string") throw Error(job.path + " is a text");
 		}
 
 		var set = unit.run("(function (_qo, _qv) { _qo." + job.path + " = _qv; })");
@@ -269,7 +270,7 @@ var jobs = {
 		return function () {
 			// Its code can count how many times it runs, thus Qt runs it, and not we.
 			set(object, job.code ? job.isLiteral ? value : Qt.binding(function () { return value = give(); }) : undefined);
-			if (job.code && !isTaken(holder[name], value, job.isLiteral)) throw Error(job.path + " cannot be " + value);
+			if (job.code && !isTaken(name, holder[name], value, job.isLiteral)) throw Error(job.path + " cannot be " + value);
 			if (/^source/.test(job.path) && object.status === 2) throw Error("a picture still loads");
 		};
 	},
@@ -490,17 +491,26 @@ function lookAt(page, each) {
 	})(findScreen(page));
 }
 
-function readName(path) {
-	return path.slice(path.lastIndexOf("/") + 1);
+// Without the ending and in small letters, because Qt also finds `dot.png` for `dot`, and on some systems for `DOT.PNG`.
+// Two pictures with one name are both read, which is only more work.
+function readStem(path) {
+	return path.slice(path.lastIndexOf("/") + 1).replace(/\.\w+$/, "").toLowerCase();
+}
+
+function readPath(address) {
+	var path = String(address).replace(/[?#].*/, "");
+
+	try { return decodeURIComponent(path); }
+	// Qt 6 gives the address as it stands in the file, such as `50%.png`.
+	catch (error) { return path; }
 }
 
 function readPictures(page, files) {
 	var images = [];
-	var names = files.map(readName);
+	var names = files.map(readStem);
 
 	lookAt(page, function (item) {
-		// Qt 6 gives the address as it stands in the file. Two pictures with one name are both read, which is only more work.
-		if (item.cache !== undefined && item.source !== undefined && names.indexOf(decodeURIComponent(readName(String(item.source)))) >= 0) {
+		if (item.cache !== undefined && item.source !== undefined && names.indexOf(readStem(readPath(item.source))) >= 0) {
 			images.push({ item: item, asynchronous: hide(item, "asynchronous", false), cache: hide(item, "cache", false) });
 		}
 	});

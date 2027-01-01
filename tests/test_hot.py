@@ -8,7 +8,7 @@ import pytest
 
 from qml_preview.check import open_hidden
 from qml_preview.hot import PARTS, Comparison, Version, add_marks, add_script_marks, read_first
-from qml_preview.qt import QtCore, QtTest
+from qml_preview.qt import QtCore, QtQml, QtTest
 from qml_preview.syntax import Unreadable, read_qml, read_script
 
 Qt = QtCore.Qt
@@ -366,6 +366,17 @@ def write_app(app, body, files):
     # Another function of the same script counts how often it runs.
     ("import 'lib.js' as Lib\nItem { Text { text: Lib.count() } Text { text: Lib.label() } }", [("old", "new")], "[children[0].text, children[1].text].join()",
      "1,new", HOT, {"lib.js": LIBRARY}),
+    # Something else calls the function.
+    ("Item { function label(name) { return name.replace('a', 'b') } Text { text: ['ana', 'ada'].map(label).join() } }", [("'b'", "'z'")],
+     "children[0].text", "zna,zda", HOT, {}),
+    ("Item { property int n; function label(name) { return name + 'b' + (++n) } property var make: label; Text { text: make('a') } }", [("'b'", "'z'")],
+     "children[0].text", "az1", "label ran already", {}),
+    # The parent hides it, thus it reads as false.
+    ("Item { Item { visible: false; Text { visible: false; text: 'A' } } }", [("false; text", "true; text")],
+     "(children[0].visible = true, children[0].children[0].visible)", True, HOT, {}),
+    ("Item { Item { enabled: false; Text { enabled: false; text: 'A' } } }", [("false; text", "true; text")],
+     "(children[0].enabled = true, children[0].children[0].enabled)", True, HOT, {}),
+    ("Item { property var amount: 'some' }", [("'some'", "23")], "amount", 23, HOT, {}),
 ])
 def test_a_hot_result_is_the_one_of_a_new_start(app, body, edits, words, value, done, files):
     write_app(app, body, files)
@@ -431,6 +442,8 @@ def test_a_required_property_of_the_entry_keeps_the_last_good_version(app, new):
     with open_hidden(app.folder) as check:
         save(check, app, "main.qml", "property int extra: 1", new)
         assert check.problem["message"] == "Required property extra was not initialized"
+        # No column, because that line has our additions.
+        assert check.problem["place"] == f"{(app.folder / 'app/main.qml').as_posix()}:2"
         assert check.sees("good")
 
 
@@ -462,6 +475,49 @@ def test_an_error_while_qt_makes_the_objects_keeps_what_a_person_typed(app, new)
         assert save(check, app, "main.qml", "'old'", "'new'") == HOT
         assert check.read_texts() == ["Ana", "new"]
         assert check.page is page
+
+
+@pytest.mark.parametrize(("old", "new", "stays"), [
+    ("", "Text { required property string name }", True),
+    ("Text {}", "Text { required property string name }", True),
+    ("", "Card {}", True),
+    # We do not see the files of a module, thus Qt finds the error after the title changed.
+    ("", "Kit.Badge {}", False),
+])
+def test_a_failed_save_leaves_nothing_in_the_open_app(app, old, new, stays):
+    write_app(app, f"import Kit 1.0 as Kit\nItem {{ property string title: 'old'; Text {{ text: title }} TextInput {{ id: draft }} Item {{ {old} }} }}",
+              {"Card.qml": "import QtQuick 2.15\nText { required property string name }"})
+    app.write("modules/Kit/qmldir", "module Kit\nBadge 1.0 Badge.qml\n")
+    app.write("modules/Kit/Badge.qml", "import QtQuick 2.15\nText { required property string name }")
+    app.configure(imports=["modules"])
+    with open_hidden(app.folder) as check:
+        words = "[title, children[0].text, children[2].children.length].join()"
+        page, before = check.page, check.evaluate(words)
+        check.evaluate("draft.text = 'Ana'")
+        text = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", text.replace("'old'", "'new'").replace(f"Item {{ {old} }} }}", f"Item {{ {new} }} }}"))
+        check.wait_until(lambda: check.problem, "No card")
+        assert check.problem["message"] == "Required property name was not initialized"
+        assert check.evaluate(words) == before
+        app.write("app/main.qml", text)
+        check.wait_until(lambda: not check.problem, "The card stays")
+        assert check.evaluate(words) == before
+        assert (check.page is page) == stays
+        assert check.evaluate("draft.text") == ("Ana" if stays else "")
+
+
+def test_the_objects_of_the_app_are_made_one_time(app):
+    class Ticket(QtCore.QObject):
+        made = 0
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            Ticket.made += 1
+
+    QtQml.qmlRegisterType(Ticket, "Tickets", 1, 0, "Ticket")
+    write_app(app, "import Tickets 1.0\nItem { Ticket {} }", {})
+    with open_hidden(app.folder):
+        assert Ticket.made == 1
 
 
 def test_a_state_keeper_that_cannot_start_keeps_what_a_person_typed(app):
@@ -500,6 +556,21 @@ def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app, c
         assert check.evaluate("[late.item.a, late.item.b].join()") == f"2,{value}"
 
 
+@pytest.mark.parametrize("code", [
+    "onWidthChanged: if (!first) first = width",
+    "Connections { target: label; function onImplicitWidthChanged() { if (!label.first) label.first = label.implicitWidth } }",
+    "property real size: this['implicitWidth']; onSizeChanged: if (!first) first = size",
+])
+def test_a_late_page_that_measures_its_text(app, code):
+    write_app(app, f"Item {{ Loader {{ id: late; active: false; sourceComponent: Component {{ Text {{ id: label; property real first; text: 'abc'; {code} }} }} }} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'abc'", "'a longer text'") == HOT
+        check.evaluate("late.active = true")
+        check.wait_until(lambda: check.updates[-1].endswith("ran with an old value"), "The page keeps the old size")
+        check.evaluate("late.active = true")
+        assert check.evaluate("late.item.first === late.item.width")
+
+
 def test_rows_that_come_after_an_update_need_no_new_start(app):
     write_app(app, "ListView { width: 50; height: 50; model: 99; delegate: Text { property int seen; height: 20; text: 'old'; Component.onCompleted: seen = index } }", {})
     with open_hidden(app.folder) as check:
@@ -523,17 +594,17 @@ def test_a_function_that_only_now_runs_on_its_own(app):
     ("Item { TextInput { width: 10 } TextInput { width: 10 } TextInput { width: 10 } }", "Item { TextInput { width: 10", "Item { TextInput { width: 20",
      "(children[0].text = 'a', children[1].text = 'b', children[2].text = 'c')", "[0, 1, 2].map(at => children[at].text).join()", "a,b,c", HOT),
     ("Item { TextInput { width: 10 } TextInput { width: 20 } }", "width: 10 } TextInput { width: 20", "width: 20 } TextInput { width: 10",
-     "(children[0].text = 'a', children[1].text = 'b')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+     "(children[0].text = 'a', children[1].text = 'b')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 can have changed their order"),
     ("Item { TextInput { property string field: 'name'; width: 10 } TextInput { property string field: 'city'; width: 20 } }",
      "'name'; width: 10 } TextInput { property string field: 'city'; width: 20", "'city'; width: 21 } TextInput { property string field: 'name'; width: 11",
-     "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+     "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 can have changed their order"),
     # As likely as two changed labels.
     ("Item { Row { Text { text: 'Name' } TextInput {} } Row { Text { text: 'City' } TextInput {} } }", "'Name' } TextInput {} } Row { Text { text: 'City'",
      "'City:' } TextInput {} } Row { Text { text: 'Name:'", "(children[0].children[1].text = 'Ana', children[1].children[1].text = 'Paris')",
-     "children[0].children[1].text + children[1].children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+     "children[0].children[1].text + children[1].children[1].text", "", "opened again: objects of main.qml:2 can have changed their order"),
     ("Item { children: [TextInput { property string field: 'name' }, TextInput { property string field: 'city' }] }",
      "'name' }, TextInput { property string field: 'city'", "'city' }, TextInput { property string field: 'name'",
-     "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+     "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 can have changed their order"),
     ("Item { Text {} Item { TextInput { id: edit; focus: true } } }", "Item { TextInput", "Item { property int extra: 1; TextInput",
      "edit.text = 'draft'", "children[1].children[0].activeFocus", True, "opened again: main.qml:2 declares other properties"),
     # What is not in the changed part keeps its state.

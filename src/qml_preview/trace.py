@@ -181,6 +181,15 @@ class Reader:
             return self.text(self.pairs[at - 1] - 1) in ("var", "let", "const")
         return self.is_own(at - 3) if self.is_member(at - 1) else self.is_local(at - 1)
 
+    def is_text_change(self, at):
+        """Whether the arguments in the brackets at `at` are those of the `replace` of a text, and not of a `StackView`."""
+        if self.text(at + 1).startswith("/"):
+            return True
+        end = at + 1
+        while end < self.pairs.get(at, 0) and self.text(end) != ",":
+            end = self.pairs.get(end, end) + 1
+        return self.text(end) == "," and self.text(end + 1)[:1] in ('"', "'", "`")
+
     def read(self, at):
         region, token = self.region, self.tokens[at]
         name, before, after = token.text, self.text(at - 1), self.text(at + 1)
@@ -188,6 +197,9 @@ class Reader:
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
             return
+        if token.kind == "text" and before == "[":
+            # `this["text"]`
+            region.words.add(name[1:-1])
         if token.kind != "word" or token.start in self.doc.labels:
             return
         region.words.add(name)
@@ -212,6 +224,8 @@ class Reader:
             region.has_effect = region.has_effect or not self.is_own(end - 1)
         # The app can have a function with the name of one of Qt: `Qt.size()` is not `size()`.
         if is_member and (self.is_own(holder) or self.text(holder) in CONSTANT and name in PURE and not self.is_local(holder)):
+            return
+        if name == "replace" and is_member and self.is_text_change(at + 1):
             return
         region.calls.add(name)
         if name in CHANGERS or name == "getContext" and self.text(at + 2)[1:-1] != "2d":
@@ -274,7 +288,7 @@ class Traces:
         self.calls = {name for region in regions for name in region.calls}
         # The names of functions that do more than to give a value, also through those that they call.
         self.effects = {name for name, parts in self.functions.items() if any(self.does_more(part) for part in parts)}
-        while more := {name for name, parts in self.functions.items() if name not in self.effects and any(part.calls & self.effects for part in parts)}:
+        while more := {name for name, parts in self.functions.items() if name not in self.effects and any(part.words & self.effects for part in parts)}:
             self.effects |= more
         # The names of functions that can run for code that runs on its own.
         self.tracked, new = set(), set()
@@ -293,7 +307,8 @@ class Traces:
         return region.has_effect or any(name not in PURE and name not in CHANGERS and name not in LOOKUPS and name not in self.functions for name in region.calls)
 
     def has_effect(self, region):
-        return self.does_more(region) or bool(region.calls & self.effects)
+        # Code can also give a function away, and something else then calls it: `names.map(format)`.
+        return self.does_more(region) or bool(region.words & self.effects)
 
     def runs_alone(self, region):
         """Whether the code can run without a person, and does more than to give a value."""

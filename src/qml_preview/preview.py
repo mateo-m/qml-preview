@@ -54,11 +54,17 @@ def write_version(files, folder):
     return before
 
 
+def read_start(path, line, column):
+    """The text of a line before a column."""
+    lines = path.read_text("utf-8", "replace").splitlines() if path.is_file() else []
+    return lines[line - 1][:column] if 0 < line <= len(lines) else ""
+
+
 class Preview(QtCore.QObject):
     """A new version opens on the page of the last one, and only when all its files are correct.
 
     `window.WindowPreview` runs the app itself, and `program.ProgramPreview` runs the program of the app. They have:
-    - `load()`: open the version that is in `folder`, or raise `Broken` and keep the open one.
+    - `load()`: open the version that is in `folder`, with the keeper in `keeper_text`, or raise `Broken` and keep the open one.
     - `check(names)`: raise `Broken` for an error in one of these files of `folder`, and touch nothing.
     - `is_loaded()`: whether a version is open.
     - `show_card(problem)`, `set_title(text)`, `evaluate(words)` and `close()`.
@@ -68,7 +74,11 @@ class Preview(QtCore.QObject):
         super().__init__()
         self.config, self.folder = config, data / sha256(str(config.file).encode()).hexdigest()[:12]
         self.hot = Hot(self.folder, self.folder.with_name(f"{self.folder.name}-running"), config.entry.as_posix(), bool(config.program))
-        self.problem, self.files, self.opened_keeper, self.state = None, {}, b"", ""
+        self.problem, self.files, self.state = None, {}, ""
+        # The text of the state keeper that the open version has, and of the one that opens.
+        self.opened_keeper = self.keeper_text = b""
+        # Whether an update stopped in the middle, thus the open app is between two versions.
+        self.is_torn = False
         # What each version did: "hot update", "opened", or "opened again: " with the reason.
         self.updates = []
         self.live = Live(config, self)
@@ -105,11 +115,15 @@ class Preview(QtCore.QObject):
 
     def find_problem(self, name, message, line=0, column=0):
         """The problem at a place in the file `name` of the app, or in a file outside it."""
-        path = Path(name)
+        path, is_ours = Path(name), True
         for folder in (self.folder, self.hot.running):
             if path.is_relative_to(folder):
                 path = path.relative_to(folder)
+                is_ours = folder != self.folder
         if not path.is_absolute():
+            if is_ours and read_start(self.hot.running / path, line, column) != read_start(self.folder / path, line, column):
+                # The column of our own additions.
+                column = 0
             # A person changes the source of a file, not what a build made from it.
             places = [folder.source / path.relative_to(folder.target) for folder in self.config.folders
                       if path.is_relative_to(folder.target)]
@@ -137,10 +151,8 @@ class Preview(QtCore.QObject):
                         self.open()
                 except Broken:
                     put_back(before)
-                    if was_loaded and not self.is_loaded():
-                        # A program ends before its next version starts, and Qt finds some errors only while an app starts.
-                        with suppress(Broken):
-                            self.open()
+                    if was_loaded:
+                        self.recover()
                     raise
                 self.tell(start, done)
             self.show_problem(None)
@@ -148,10 +160,17 @@ class Preview(QtCore.QObject):
             if self.is_open():
                 self.show_problem(broken.problem)
 
-    def open(self):
+    def recover(self):
+        """A program ends before its next version starts, and Qt finds some errors only while an app starts."""
+        if self.is_torn or not self.is_loaded():
+            with suppress(Broken):
+                self.open(self.opened_keeper)
+
+    def open(self, keeper=None):
         # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
         if self.config.entry.as_posix() not in self.hot.list_names():
             raise Broken(describe(f"The app has no {self.config.entry}, which is the `entry` of preview.json."))
+        self.keeper_text = self.read_keeper() if keeper is None else keeper
         hot, self.hot = self.hot, self.hot.copy()
         try:
             self.load()
@@ -159,8 +178,9 @@ class Preview(QtCore.QObject):
             # The open app still is the version of `hot`. A new font needs another folder, thus the old one is gone.
             if self.is_loaded() and self.hot.running == hot.running:
                 self.hot = hot
+            self.keeper_text = self.opened_keeper
             raise
-        self.hot.is_open = True
+        self.hot.is_open, self.is_torn, self.opened_keeper = True, False, self.keeper_text
 
     def update(self, before):
         """Change the open app, or give the reason why it must open again."""
@@ -170,7 +190,10 @@ class Preview(QtCore.QObject):
             self.check([path.relative_to(self.folder).as_posix() for path in before if path.is_file()])
             update = self.hot.plan(before, bool(self.config.keeper))
             self.hot.write(update)
-            return self.apply(update.job)
+            self.is_torn = True
+            reason = self.apply(update.job)
+            self.is_torn = bool(reason)
+            return reason
         except (Cold, RuntimeError) as reason:
             return str(reason)
 
@@ -198,6 +221,7 @@ class Preview(QtCore.QObject):
                 self.tell(start, f"opened again: {reason}")
                 self.show_problem(None)
             except Broken as broken:
+                self.recover()
                 self.show_problem(broken.problem)
 
     def show_problem(self, problem):

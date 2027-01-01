@@ -78,6 +78,35 @@ def test_a_component_with_an_object_name_that_comes_or_changes(small, body, old,
         assert check.updates[-1] == "opened again: the program can find the changed object by its name"
 
 
+def test_a_component_whose_user_gives_it_an_object_name(small):
+    app = small("disk")
+    app.write("app/Card.qml", 'import QtQuick 2.15\nText { text: "old" }')
+    app.change("app/main.qml", 'Text { text: "good" }', 'Text { text: "good" }\n\tCard { objectName: "found" }')
+    with open_hidden(app.folder) as check:
+        app.change("app/Card.qml", '"old"', '"new"')
+        check.wait_until(lambda: len(check.updates) == 2, "No update", 10)
+        assert check.updates[-1] == "opened again: the program can find the changed object by its name"
+
+
+def test_a_state_keeper_that_cannot_start_leaves_the_last_one(small):
+    app = small("disk")
+    app.write("preview/State.qml", "import QtQuick 2.15\nItem { property var app; signal restored(); function read() { return app.draft } function restore(text) { app.draft = text } }")
+    app.configure(keeper="preview/State.qml")
+    app.change("app/main.qml", "\twidth: 100", '\twidth: 100\n\tproperty string draft: "first"')
+    with open_hidden(app.folder) as check:
+        check.evaluate('draft = "Ana"')
+        app.change("preview/State.qml", "property var app;", "property var app; required property int size;")
+        check.wait_until(lambda: check.problem and not check.preview.is_busy, "No card", 10)
+        assert check.problem["place"].startswith((app.folder / "preview/State.qml").as_posix())
+        assert check.evaluate("draft") == "Ana"
+        app.write("preview/State.qml", (app.folder / "preview/State.qml").read_text().replace(" required property int size;", "").replace(" signal restored();", ""))
+        check.wait_until(lambda: check.problem["message"].endswith("`signal restored()`.") and not check.preview.is_busy, "No card", 10)
+        assert check.evaluate("draft") == "Ana"
+        app.change("preview/State.qml", "function read", "signal restored(); function read")
+        check.wait_until(lambda: not check.problem, "The card stays", 10)
+        assert check.evaluate("draft") == "Ana"
+
+
 def test_a_program_that_opens_again_twice_still_gets_its_state_back(small):
     app = small("disk")
     app.write("preview/State.qml", """import QtQuick 2.15
