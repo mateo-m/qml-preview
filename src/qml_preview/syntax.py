@@ -156,7 +156,12 @@ class Document:
 
     @cached_property
     def ids(self):
-        return {node.id: node for node in self.nodes if node.id}
+        """The object of each id, or None where more than one component of the file has it: code then finds its own one."""
+        found = {}
+        for node in self.nodes:
+            if node.id:
+                found[node.id] = None if node.id in found else node
+        return found
 
     def find_line(self, at):
         return self.text.count("\n", 0, at) + 1

@@ -313,7 +313,7 @@ class Comparison:
         # An id is only there for the part of the file that the app made together with it, and for what is inside that.
         for node, ids in self.uses:
             parts = {0} | {part.part for part in list_around(node)}
-            if far := [name for name in ids if self.new.ids[name].part not in parts]:
+            if far := [other.id for other in self.new.nodes if other.id in ids and other.part not in parts]:
                 raise Cold(f"{self.find_place(node)} uses {far[0]}, which is new")
 
     def pair_scripts(self):
@@ -507,13 +507,21 @@ class Comparison:
             raise Cold(f"other parts of {self.file} use {min(names)}")
 
     def refuse_missing(self, new):
-        """The open app keeps what a person typed if this comes before the first change. Where we do not see it, Qt does, and the app opens again."""
-        for node in new.walk():
-            if any(is_unit(part) for part in list_around(node) if part.start > new.start):
+        """Qt finds such an error only when code of the app can already have seen the other new parts, and can have saved something."""
+        todo, seen = [new], set()
+        while todo:
+            node = todo.pop()
+            if node in seen:
                 continue
             parts = [node, *self.now.files.list_bases(node)]
-            if missing := {name for part in parts for name, header in part.declared.items() if "required" in header} - {name for part in parts for name in part.values}:
-                raise Cold(f"{self.find_place(node)} has no value for the required property {min(missing)}")
+            seen.update(parts)
+            if missing := {name for part in parts for name in list_required(part)} - {name for part in parts for name in part.values}:
+                raise Cold(f"{node.type} in {self.find_place(new)} has no value for the required property {min(missing)}")
+            for part in parts:
+                todo += part.children if read_type(part) not in HOLDS_COMPONENT else ()
+                # What is in a component comes later.
+                todo += [inner for name, value in part.values.items() for inner in value.nodes
+                         if not COMPONENT_NAME.fullmatch(name) and "Component" not in part.declared.get(name, "")]
 
     def drop(self, old, parent):
         self.refuse_running(self.was, old)
@@ -777,6 +785,12 @@ class Hot:
         path = self.folder / file
         lines = [line.split() for line in (path.parent / "qmldir").read_text("utf-8").splitlines()] if (path.parent / "qmldir").is_file() else []
         return {path.stem, *(words[-3] if len(words) > 2 else words[0] for words in lines if words and words[-1] == path.name)}
+
+
+def list_required(node):
+    yield from (name for name, header in node.declared.items() if "required" in header)
+    # `required title` for a property of its type.
+    yield from (words[-1] for words in map(str.split, node.others) if words[0] == "required")
 
 
 def read_imports(doc):

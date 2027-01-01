@@ -17,6 +17,7 @@ from .hot import SCRIPTS, Cold
 from .preview import LATE, NO_KEEPER, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, Signal, wait
+from .syntax import Unreadable, read_qml, read_tokens
 from .window import RESTORE_LIMIT, Cover, create_window, read_texts
 
 HERE = Path(__file__).parent
@@ -112,12 +113,11 @@ class ProgramPreview(Preview):
 
     def restart(self):
         place = None
+        self.check_keeper()
         if self.page is not None:
             self.check_all()
             place = self.ask("readPlace")
-            # A page that still waits for its state has none of its own yet.
-            if not self.state or self.limit.hasExpired() or self.evaluate("JSON.qmlPreview.isRestored") is True:
-                self.state = self.ask_keeper("read") or ""
+            self.keep_state()
         self.end_program()
         self.hot.prepare()
         self.start_program()
@@ -130,9 +130,23 @@ class ProgramPreview(Preview):
         self.own_size = size
         if self.config.keeper:
             self.ask("keep", f"qrc{OURS}keeper/{self.config.keeper.name}", NO_KEEPER)
-            if self.state:
+            if self.state is not None:
                 self.limit.setRemainingTime(RESTORE_LIMIT)
                 self.ask_keeper("restore", self.state)
+
+    def check_keeper(self):
+        """QML code cannot tell whether a signal has parameters, and a call of it would also reach the app."""
+        with suppress(Unreadable):
+            for words in read_qml(self.keeper_text.decode("utf-8", "replace")).root.others if self.keeper_text else ():
+                signal = [token.text for token in read_tokens(words)]
+                if signal[:2] == ["signal", "restored"] and signal[2:] not in ([], ["(", ")"]):
+                    raise Broken(describe(NO_KEEPER, self.config.keeper))
+
+    def read_state(self):
+        # A page that still waits for its state has none of its own yet.
+        if self.state is None or self.limit.hasExpired() or self.evaluate("JSON.qmlPreview.isRestored") is True:
+            return self.ask_keeper("read")
+        return self.state
 
     def ask_keeper(self, name, *values):
         if not self.config.keeper:
@@ -301,7 +315,7 @@ class ProgramPreview(Preview):
             return
         was_open, self.process, self.page = self.page is not None, None, None
         if was_open:
-            self.state = ""
+            self.state = None
         self.debugger.close()
         words = [*self.words]
         self.last_problem = self.find_place(words) or describe("\n".join([f"The program stopped with code {process.returncode}.", *words]))

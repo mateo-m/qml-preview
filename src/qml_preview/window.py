@@ -212,14 +212,18 @@ class WindowPreview(Preview):
     def apply(self, job):
         # An update looks at all the items of the window. On Qt 5.15, the bindings of an item stop when an engine that saw it goes away.
         self.cover.setParentItem(None)
-        self.lost = ""
+        self.lost, values, is_done = "", {**self.store.values}, False
         try:
-            done = super().apply(job)
+            reason = super().apply(job)
             # Such a binding leaves the old value, and a new start has the first one of Qt.
             if self.lost:
                 raise Cold(f"a value cannot change: {self.lost}")
-            return done
+            is_done = not reason
+            return reason
         finally:
+            if not is_done:
+                # The code of the app can have saved a value of the half update.
+                self.store.values = values
             self.cover.setParentItem(self.window.contentItem())
 
     def read_texts(self):
@@ -332,8 +336,7 @@ class WindowPreview(Preview):
 
     def load(self):
         engine, start, keeper = self.compile()
-        # A page that still waits for its state has none of its own yet.
-        self.state = self.state or self.ask_keeper("read()") or ""
+        self.keep_state()
         picture = self.window.grabWindow() if self.page and self.window.isExposed() else QtGui.QImage()
         if not picture.isNull():
             self.cover_parts.pictures.last = picture
@@ -361,12 +364,16 @@ class WindowPreview(Preview):
             self.keeper.setProperty("app", page)
             keeper.forceCompletion()
             self.keeper.setParentItem(page.contentItem() if is_window else page)
-        if not self.keeper or not self.state:
+        if not self.keeper or self.state is None:
             self.uncover()
             return
         self.keeper.restored.connect(self.uncover)
         self.limit.start()
         self.ask_keeper(f"restore({json.dumps(self.state)})")
+
+    def read_state(self):
+        # A page that still waits for its state has none of its own yet.
+        return self.ask_keeper("read()") if self.state is None else self.state
 
     def ask_keeper(self, words):
         if not self.keeper:
@@ -380,7 +387,7 @@ class WindowPreview(Preview):
 
     def uncover(self):
         self.limit.stop()
-        self.state = ""
+        self.state = None
         self.cover.setProperty("held", 0)
 
     def close_page(self):

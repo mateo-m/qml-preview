@@ -109,15 +109,33 @@ def test_a_state_keeper_that_cannot_start_leaves_the_last_one(small):
         check.wait_until(lambda: check.problem and not check.preview.is_busy, "No card", 10)
         assert check.problem["message"] == "The state keeper must be an `Item` with `signal restored()`."
         assert check.evaluate("draft") == "Ana"
-        app.change("preview/State.qml", "signal restored(int code)", "function restored() {}")
-        check.wait_until(lambda: not check.preview.is_busy, "Still busy", 10)
+        app.change("preview/State.qml", "signal restored(int code)", "signal restored")
+        check.wait_until(lambda: not check.problem, "The card stays", 10)
+        app.change("preview/State.qml", "signal restored;", "function restored() {}")
+        check.wait_until(lambda: check.problem and not check.preview.is_busy, "No card", 10)
         assert check.problem["message"] == "The state keeper must be an `Item` with `signal restored()`."
-        app.change("preview/State.qml", "function restored() {}", "signal restored()")
+        app.change("preview/State.qml", "function restored() {}", "signal restored();")
         check.wait_until(lambda: not check.problem, "The card stays", 10)
         app.change("preview/State.qml", "Item {", "QtObject {")
         check.wait_until(lambda: check.problem and not check.preview.is_busy, "No card", 10)
         assert check.problem["message"] == "The state keeper must be an `Item` with `signal restored()`."
         assert check.evaluate("draft") == "Ana"
+
+
+@pytest.mark.parametrize("mode", ["disk", "own"])
+def test_a_program_hears_one_time_that_its_state_is_back(small, mode):
+    app = small(mode)
+    app.write("preview/State.qml", "import QtQuick 2.15\nItem { property var app; signal restored(); onRestored: app.restores++; "
+              "function read() { return app.draft } function restore(text) { app.draft = text; restored() } }")
+    app.configure(keeper="preview/State.qml")
+    app.change("app/main.qml", "\twidth: 100", '\twidth: 100\n\tproperty string draft: "first"\n\tproperty int restores')
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("restores") == 0
+        for at, draft in enumerate(("Ana", "", "Paris")):
+            check.evaluate(f"draft = {draft!r}")
+            app.change("app/main.qml", "\twidth: 100", f"\twidth: 100\n\tproperty int more{at}")
+            check.wait_until(lambda at=at: len(check.updates) == at + 2, "No update", 10)
+            assert check.evaluate("[draft, restores].join()") == f"{draft},1"
 
 
 def test_a_program_that_opens_again_twice_still_gets_its_state_back(small):

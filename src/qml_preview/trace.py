@@ -79,6 +79,10 @@ class Region:
     # The names that it declares, and those in the objects that it makes: `{ width: 5 }`.
     locals: set = field(default_factory=set)
     keys: set = field(default_factory=set)
+    # The members that it gives a value: `values.width = 5`.
+    sets: set = field(default_factory=set)
+    # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
+    gives: set = field(default_factory=set)
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
     # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
@@ -243,6 +247,33 @@ class Reader:
         if is_object or self.text(end + 1) == "(":
             self.region.finds.add(name)
 
+    def split(self, at):
+        """Where each part starts in the brackets at `at`."""
+        end, start = self.pairs.get(at, at), at + 1
+        while start < end:
+            yield start
+            while start < end and self.text(start) != ",":
+                start = self.pairs.get(start, start) + 1
+            start += 1
+
+    def list_given(self, name, at):
+        """The names of the first values in a call of one of `CREATORS`, with its bracket at `at`."""
+        parts = [*self.split(at)]
+        if name in ("push", "replace"):
+            # `push([page, { width: 5 }])`
+            parts = parts[1:] + [part for list_at in parts[:1] if self.text(list_at) == "[" for part in [*self.split(list_at)][1:]]
+        else:
+            parts = parts[:1] if name == "setInitialProperties" else parts[1:2]
+        for part in parts:
+            if self.text(part) != "{":
+                if self.tokens[part].kind == "word" and self.text(part) not in ("StackView", "false", "function", "null", "true", "undefined"):
+                    yield ""
+                continue
+            for key in self.split(part):
+                word = self.text(key)
+                # `{ [name]: 5 }` and `{ ...values }` do not name it.
+                yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
+
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""
         return self.is_local(at) and bool(self.values.get(name)) and self.values[name] <= DATA
@@ -255,10 +286,14 @@ class Reader:
         if token.kind == "sign":
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
+            if name == "=" and (self.is_member(at - 1) or self.text(at - 1) == "]"):
+                region.sets.add(self.text(at - 1 if self.is_member(at - 1) else at - 2).strip("\"'"))
             return
         if token.kind == "text" and before == "[":
             # `this["text"]`
             region.words.add(name[1:-1])
+        if token.kind == "text" and after == ":" and before in ("{", ","):
+            region.keys.add(name[1:-1])
         if token.kind != "word" or token.start in self.doc.labels:
             return
         region.words.add(name)
@@ -287,6 +322,8 @@ class Reader:
         if name == "replace" and is_member and self.is_text_change(at + 1):
             return
         region.calls.add(name)
+        if name in CREATORS:
+            region.gives |= {*self.list_given(name, at + 1)}
         if name == "eval":
             region.lookups.add("")
             region.finds.add("")

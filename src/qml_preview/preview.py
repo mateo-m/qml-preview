@@ -68,6 +68,7 @@ class Preview(QtCore.QObject):
     - `load()`: open the version that is in `folder`, with the keeper in `keeper_text`, or raise `Broken` and keep the open one.
     - `check(names)`: raise `Broken` for an error in one of these files of `folder`, and touch nothing.
     - `is_loaded()`: whether a version is open.
+    - `read_state()`: what the keeper gives for the open version, or the state that it still waits for.
     - `show_card(problem)`, `set_title(text)`, `evaluate(words)` and `close()`.
     """
 
@@ -75,7 +76,11 @@ class Preview(QtCore.QObject):
         super().__init__()
         self.config, self.folder = config, data / sha256(str(config.file).encode()).hexdigest()[:12]
         self.hot = Hot(self.folder, self.folder.with_name(f"{self.folder.name}-running"), config.entry.as_posix(), bool(config.program))
-        self.problem, self.files, self.state = None, {}, ""
+        self.problem, self.files = None, {}
+        # The text of the state keeper that waits for the next version. An empty text is one too.
+        self.state = None
+        # Whether it comes from before an update that stopped in the middle. What the app has then is not the work of a person.
+        self.is_held = False
         # The text of the state keeper that the open version has, and of the one that opens.
         self.opened_keeper = self.keeper_text = b""
         # Whether an update stopped in the middle, thus the open app is between two versions.
@@ -188,7 +193,7 @@ class Preview(QtCore.QObject):
             self.keeper_text = self.opened_keeper
             raise
         self.hot.finish()
-        self.is_torn, self.opened_keeper = False, self.keeper_text
+        self.is_torn, self.is_held, self.opened_keeper = False, False, self.keeper_text
 
     def update(self, before):
         """Change the open app, or give the reason why it must open again."""
@@ -198,12 +203,19 @@ class Preview(QtCore.QObject):
             self.check([path.relative_to(self.folder).as_posix() for path in before if path.is_file()])
             update = self.hot.plan(before, bool(self.config.keeper))
             self.hot.write(update)
-            self.is_torn = True
+            last = self.state
+            self.keep_state()
+            self.is_torn = self.is_held = True
             reason = self.apply(update.job)
-            self.is_torn = bool(reason)
+            if not reason:
+                self.is_torn, self.is_held, self.state = False, False, last
             return reason
         except (Cold, RuntimeError) as reason:
             return str(reason)
+
+    def keep_state(self):
+        if not self.is_held:
+            self.state = self.read_state()
 
     def apply(self, job):
         return self.ask("update", job)

@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 
-from .trace import CREATORS, is_unit, list_around, list_regions, read_type
+from .trace import HOLDS_COMPONENT, is_unit, list_around, list_regions, read_type
 
 
 class Cold(Exception):
@@ -50,12 +50,20 @@ def list_text(node, *names):
             yield from re.split(r"\s*,\s*", value.text[1:-1].strip()) if value.is_literal else [""]
 
 
+def find_target(doc, node):
+    """The object that the `target` of `node` names, or None for one that we do not know, such as an id inside another component."""
+    found = doc.ids.get(node.values["target"].text) if "target" in node.values else None
+    around = [*list_around(node)]
+    closed = [part for part in list_around(found) if part.role == "component" or part.parent and read_type(part.parent) in HOLDS_COMPONENT]
+    return found if all(part in around for part in closed) else None
+
+
 def find_setters(doc):
     """What the states, bindings and animations of a file set: the object, or None for one that we do not know, and the path."""
     for node in doc.nodes:
         kind = read_type(node)
         if kind in ("PropertyChanges", "AnchorChanges", "Binding") and not node.on:
-            target = doc.ids.get(node.values["target"].text) if "target" in node.values else None
+            target = find_target(doc, node)
             paths = [*list_text(node, "property")] if kind == "Binding" else []
             for name in node.values:
                 first, _, rest = name.partition(".")
@@ -75,7 +83,7 @@ def find_setters(doc):
             elif not any(part.on for part in around):
                 paths = [*list_text(node, "property", "properties")] or ([kind.removesuffix("Animator").lower()] if kind.endswith("Animator") else [])
                 for path in paths:
-                    yield doc.ids.get(node.values["target"].text) if "target" in node.values else None, path
+                    yield find_target(doc, node), path
 
 
 class Files:
@@ -87,8 +95,7 @@ class Files:
         for file, doc in docs.items():
             self.setters += find_setters(doc)
             for region in list_regions(doc):
-                if region.calls & CREATORS:
-                    self.keys |= region.keys
+                self.keys |= region.gives
             for node in doc.nodes:
                 self.files[node] = file
                 self.users[read_type(node)].append(node)
@@ -96,6 +103,9 @@ class Files:
                     name for name, component in node.parent.components.items() if component is node}
                 for name in self.names[node]:
                     self.roots[name].append(node)
+        if "" in self.keys:
+            # Something else makes these values, and it can be any code of the app.
+            self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""
@@ -153,8 +163,10 @@ class Files:
             first, _, rest = name.partition(".")
             if "alias" in part.declared.get(first, ""):
                 target, path = read_alias(part, first)
-                if owner := self.docs[self.files[part]].ids.get(target):
-                    yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen)
+                owner = self.docs[self.files[part]].ids.get(target)
+                if not owner:
+                    raise Cold(f"more than one object has the id {target}")
+                yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen)
 
     def list_aliases(self, node, name):
         """The aliases of a value, in its own file and in those that use its component: each owner, the name, and the path."""

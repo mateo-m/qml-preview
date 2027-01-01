@@ -61,15 +61,10 @@ function press(page, key) {
 
 function keep(page, url, problem) {
 	shared.keeper = create(url, findScreen(page), { app: page });
-	// Only a call shows whether it is a signal without parameters.
-	try {
-		shared.keeper.restored.connect(function () { shared.isRestored = true; });
-		shared.keeper.restored();
-	} catch (error) {
-		throw problem;
-	}
-	if (!isItem(shared.keeper) || !shared.isRestored) throw problem;
-	shared.isRestored = false;
+	if (!isItem(shared.keeper)) throw problem;
+	// Only a signal can connect.
+	try { shared.keeper.restored.connect(function () { shared.isRestored = true; }); }
+	catch (error) { throw problem; }
 }
 
 function askKeeper(name, value) {

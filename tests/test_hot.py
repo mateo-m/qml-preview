@@ -230,6 +230,7 @@ def test_a_late_part_that_cannot_get_its_update_opens_the_app_again(hot):
 def test_other_edits_open_the_app_again_and_give_the_reason(hot, name, old, new, reason):
     with open_hidden(hot.folder) as check:
         page = check.page
+        check.wait_until(lambda: check.evaluate("ticks > 0"), "The timer stands still")
         done = save(check, hot, name, old, new)
         if reason:
             assert done == f"opened again: {reason}"
@@ -501,10 +502,10 @@ def test_an_error_while_qt_makes_the_objects_keeps_what_a_person_typed(app, new)
     ("", "Text { required property string name }", True),
     ("Text {}", "Text { required property string name }", True),
     ("", "Card {}", True),
-    # Qt finds these errors after the update started, thus the app opens again with the last good version.
+    ("", "Box {}", True),
+    ("", "Late {}", True),
+    # Qt finds this error after the update started, thus the app opens again with the last good version.
     ("", "Kit.Badge {}", False),
-    ("", "Box {}", False),
-    ("", "Late {}", False),
 ])
 def test_a_failed_save_leaves_nothing_in_the_open_app(app, old, new, stays):
     write_app(app, f"import Kit 1.0 as Kit\nItem {{ property string title: 'old'; Text {{ text: title }} TextInput {{ id: draft }} Item {{ {old} }} }}",
@@ -550,6 +551,96 @@ def test_a_failed_save_does_not_reach_the_saved_values(app, tmp_path, new):
         assert check.evaluate("[title, kept.draft].join()") == "old,Ana"
     with open_hidden(app.folder, tmp_path / "data") as check:
         assert check.sees("Ana")
+
+
+@pytest.mark.parametrize("is_first", [True, False])
+@pytest.mark.parametrize("bad", ["Late {}", "Box {}", "Column { Late {} }", "Control { background: Late {} }"])
+def test_a_failed_new_part_hides_its_neighbors_from_the_app(app, tmp_path, bad, is_first):
+    """A handler of the open app saves what comes, thus it must not see a part of a save that fails."""
+    watched = "Item { onChildrenChanged: if (children.length) kept.draft = children[0].text }"
+    write_app(app, "import QtQuick.Controls 2.15\nimport fbx.application 1.0\nItem { "
+              f"Settings {{ id: kept; property string draft }} {' '.join(['Item {}', watched][::1 if is_first else -1])} Text {{ text: kept.draft }} }}",
+              {"Late.qml": "import QtQuick 2.15\nText { property string name; required name }", "Box.qml": "import QtQuick 2.15\nItem { Late {} }"})
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.evaluate("kept.draft = 'Ana'")
+        good = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", good.replace("Item {}", f"Item {{ {bad} }}").replace("Item { onChildren", "Item { Text { text: 'bad' } onChildren"))
+        check.wait_until(lambda: check.problem, "No card")
+        assert check.problem["message"] == "Required property name was not initialized"
+        assert check.evaluate("kept.draft") == "Ana"
+        app.write("app/main.qml", good)
+        check.wait_until(lambda: not check.problem, "The card stays")
+        assert check.evaluate("kept.draft") == "Ana"
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        assert check.sees("Ana")
+
+
+def test_half_an_update_reaches_no_saved_value_and_no_state(app, tmp_path):
+    """The title comes first, and a handler saves it. The color then has an error, thus the app opens again."""
+    write_app(app, "import fbx.application 1.0\nItem { property string title: 'old'; property string draft; property alias saved: kept.draft; "
+              "Settings { id: kept; property string draft } onTitleChanged: draft = kept.draft = title; Rectangle { color: 'red' } }", {})
+    app.write("preview/State.qml", KEEPER.replace("app.text", "app.draft"))
+    app.configure(keeper="preview/State.qml")
+    with open_hidden(app.folder, tmp_path / "data") as check:
+        check.evaluate("draft = kept.draft = 'Ana'")
+        text = (app.folder / "app/main.qml").read_text()
+        app.write("app/main.qml", text.replace("'old'", "'bad'").replace("'red'", "missing.color"))
+        check.wait_until(lambda: len(check.updates) == 2, "No update")
+        assert check.updates[-1].startswith("opened again: ") and "missing" in check.updates[-1]
+        check.wait_until(lambda: check.evaluate("[title, draft, saved].join()") == "bad,Ana,Ana", "The half update stays")
+
+
+@pytest.mark.parametrize("other", ["Component { Text { id: label } }", "Loader { active: false; sourceComponent: Text { id: label } }", "Repeater { model: 0; Text { id: label } }"])
+@pytest.mark.parametrize("writer", ["Binding { target: label; property: 'text'; value: 'set' }", "states: State { when: true; PropertyChanges { target: label; text: 'set' } }"])
+def test_an_id_in_another_component_hides_no_writer(app, writer, other):
+    write_app(app, f"Item {{ property alias label: label.text; Text {{ id: label; text: 'old' }} {writer} {other} }}", {})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("children[0].text") == "set"
+        assert save(check, app, "main.qml", "'old'", "'new'") == "opened again: text at main.qml:2 also changes in a state, a binding or an animation"
+        assert check.evaluate("children[0].text") == "set"
+
+
+@pytest.mark.parametrize("make", [
+    """ld.setSource("Card.qml", { "title": it })""", """ld.setSource("Card.qml", { 'title': it })""", """ld.setSource("Card.qml", { title: it })""",
+    """ld.setSource("Card.qml", { ["ti" + "tle"]: it, title: it })""", """ld.setSource("Card.qml", Object.assign({}, { "title": it }))""",
+    """var given = {}; given.title = it; ld.setSource("Card.qml", given)""", """var given = {}; given["title"] = it; ld.setSource("Card.qml", given)""",
+    """card.createObject(ld, { "title": it })""",
+])
+def test_the_first_values_of_an_object_keep_their_bindings(app, make):
+    write_app(app, "Item { property string word: 'first'; Component { id: card; Card {} } Loader { id: ld } "
+              f"Component.onCompleted: {{ var it = Qt.binding(function() {{ return word }}); {make} }} }}",
+              {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["first"]
+        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: the code that makes the object at Card.qml:2 can set title"
+        check.evaluate("word = 'next'")
+        assert check.read_texts() == ["next"]
+
+
+def test_other_first_values_do_not_stop_an_update(app):
+    write_app(app, "Item { property var all: []; Component { id: card; Card {} } "
+              "Component.onCompleted: { var given = { title: 'mine' }; all.push(given.title); card.createObject(this, { 'width': 90 }) } }",
+              {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "Card.qml", "'old'", "'new'") == HOT
+        assert check.read_texts() == ["new"]
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Backspace, Qt.Key_A])
+def test_an_empty_text_is_a_state_too(app, key):
+    write_app(app, "Item { property alias text: field.text; property int restores; TextInput { id: field; focus: true; text: 'Paris' } }", {})
+    app.write("preview/State.qml", KEEPER.replace("signal restored()", "signal restored()\n\tonRestored: app.restores++"))
+    app.configure(keeper="preview/State.qml")
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[0].selectAll()")
+        check.press(key)
+        typed = check.evaluate("text")
+        assert typed == ("a" if key == Qt.Key_A else "")
+        save(check, app, "main.qml", "property int restores", "property int more; property int restores")
+        assert check.evaluate("[text, restores].join()") == f"{typed},1"
+        check.press(Qt.Key_F5)
+        check.wait_until(lambda: len(check.updates) == 3, "No new start")
+        assert check.evaluate("[text, restores].join()") == f"{typed},1"
 
 
 def test_a_new_part_does_not_handle_the_old_values(app):
