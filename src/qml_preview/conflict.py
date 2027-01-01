@@ -27,6 +27,8 @@ LOOKS = set("""
     rotation scale selectedTextColor selectionColor smooth style styleColor topLeftRadius topRightRadius transformOrigin z
 """.split())
 FONT = {"bold", "capitalization", "family", "italic", "letterSpacing", "pixelSize", "pointSize", "strikeout", "styleName", "underline", "weight", "wordSpacing"}
+# Two names of Qt for one value: `bold` is a `weight` of 700.
+TWINS = {"bold": "weight", "weight": "bold"}
 # The names before a point in Qt that stand for no object of their own: `border.width`.
 GROUPS = {"anchors", "border", "down", "drag", "easing", "font", "icon", "layer", "origin", "section", "sourceSize", "up"}
 # These set values that they do not name.
@@ -43,6 +45,12 @@ OWNERS = {
 def overlap(name, other):
     """Whether two paths can set one value: `font` and `font.bold`. An empty one is any value."""
     return not name or not other or f"{name}.".startswith(f"{other}.") or f"{other}.".startswith(f"{name}.")
+
+
+def find_twin(path):
+    """The other name of Qt for a value, or ""."""
+    group, _, name = path.rpartition(".")
+    return f"{group}.{TWINS[name]}" if group and name in TWINS else ""
 
 
 def is_given(paths, given):
@@ -212,21 +220,24 @@ class Files:
             return False
         return not any(name in part.functions or "alias" not in part.declared.get(name, "alias") for part in (node, *self.list_bases(node)))
 
-    def list_origins(self, node, name, seen, user=None):
-        """The same value in the files of its types, also where an alias there stands for it: each object, the path, and the object that uses this type."""
+    def list_origins(self, node, name, seen, user=None, has_twins=True):
+        """The same value in the files of its types, also where an alias there stands for it, and its twin: each object, the path, and the object that uses
+        this type."""
         user = user or node
         for part in [node, *self.list_bases(node)]:
             if (part, name) in seen:
                 continue
             seen.add((part, name))
             yield part, name, user
+            if has_twins and (twin := find_twin(name)):
+                yield part, twin, user
             first, _, rest = name.partition(".")
             if "alias" in part.declared.get(first, ""):
                 target, path = read_alias(part, first)
                 owner = self.docs[self.files[part]].ids.get(target)
                 if not owner:
                     raise Cold(f"more than one object has the id {target}")
-                yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen, None if part is user else user)
+                yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen, None if part is user else user, has_twins)
 
     def list_aliases(self, node, name, has_users=True):
         """The aliases of a value, in its own file and in those that use its component: each owner, the name, and the path."""
@@ -245,8 +256,10 @@ class Files:
 
     def has_other_name(self, node, name):
         """Whether something also gives the value of an object under another name, which is an alias."""
-        return any(overlap(path, other) for part, path, is_own in self.find_places(node, name) if is_own for owner in (part, *self.list_users(part))
-                   for other in owner.values if owner is not node or not overlap(name, other))
+        # The value of a type stops when its user gives one under the same name, and goes on under the other name of Qt.
+        return any(find_twin(path) in part.values for part, path, _ in self.list_origins(node, name, set(), has_twins=False)) or any(
+            overlap(path, other) for part, path, is_own in self.find_places(node, name) if is_own for owner in (part, *self.list_users(part))
+            for other in owner.values if owner is not node or not overlap(name, other))
 
     def find_paths(self, node, name):
         """All the names of a value, also those that it has through aliases."""

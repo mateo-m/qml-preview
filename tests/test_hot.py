@@ -1070,6 +1070,43 @@ def test_two_components_with_one_name(app):
         assert check.read_texts() == ["new"]
 
 
+@pytest.mark.parametrize(("first", "second", "other", "value"), [
+    ("font.weight: Font.Light", "font.weight: Font.Normal", "font.bold", "true"), ("font.bold: root.width < 0", "font.bold: root.width < 1", "font.weight", "Font.Black")])
+@pytest.mark.parametrize("way", [
+    "states: State { when: root.selected; PropertyChanges { target: title; OTHER: VALUE } }",
+    "Binding { target: title; property: 'OTHER'; value: VALUE; when: root.selected }",
+    "Component.onCompleted: title.highlight = Qt.binding(function() { return root.selected ? VALUE : undefined })"])
+def test_bold_is_a_weight(app, way, first, second, other, value):
+    write_app(app, f"Item {{ id: root; width: 5; property bool selected: true\nHeading {{ id: title; {first}; font.italic: true }}\n"
+              f"{way.replace('OTHER', other).replace('VALUE', value)} }}", {"Heading.qml": f"import QtQuick 2.15\nText {{ id: heading; property alias highlight: heading.{other} }}"})
+    with open_hidden(app.folder) as check:
+        before = check.evaluate("title.font.weight")
+        assert check.evaluate("title.font.bold")
+        assert save(check, app, "main.qml", "italic: true", "italic: false") == HOT
+        assert save(check, app, "main.qml", first, second).startswith("opened again: ")
+        assert check.evaluate("title.font.weight") == before
+
+
+def test_a_component_is_bold_and_its_user_gives_a_weight(app):
+    write_app(app, "Item { Heading { font.weight: Font.Light } Plain { font.weight: Font.Light } }", {
+        "Heading.qml": "import QtQuick 2.15\nText { property bool selected: true; font.bold: selected }", "Plain.qml": "import QtQuick 2.15\nText { font.weight: Font.Black }"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "Plain { font.weight: Font.Light", "Plain { font.weight: Font.Normal") == HOT
+        save(check, app, "main.qml", "Heading { font.weight: Font.Light", "Heading { font.weight: Font.Normal")
+        weights = check.evaluate("children[0].font.weight + ' ' + children[1].font.weight")
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("children[0].font.weight + ' ' + children[1].font.weight") == weights
+
+
+@pytest.mark.parametrize(("inner", "is_hot"), [("Repeater { model: 1; Text { id: label } }", False), ("Item { property string label }", False), ("Text { id: label }", True)])
+def test_an_id_in_a_delegate_does_not_hide_the_one_of_a_user(app, inner, is_hot):
+    write_app(app, "Item { Card {} }", {
+        "Card.qml": "import QtQuick 2.15\nItem { Text { id: label; text: 'old'; color: 'white' } Compact {} }",
+        "Compact.qml": f"import QtQuick 2.15\nItem {{ {inner}\nBinding {{ target: label; property: 'text'; value: 'set' }} }}"})
+    with open_hidden(app.folder) as check:
+        assert (save(check, app, "Card.qml", *STRUCTURE) == HOT) is is_hot
+
+
 @pytest.mark.parametrize("end", ["\n", "\r\n", "\r", "\u2028", "\u2029"])
 def test_a_text_can_go_on_in_the_next_line(end):
     assert read_escapes(f"bin\\{end}ding") == "binding"

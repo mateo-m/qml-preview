@@ -34,6 +34,7 @@ from .trace import (
     USER_SIGNALS,
     Text,
     Traces,
+    find_own,
     find_runtime,
     is_handler,
     is_unit,
@@ -267,11 +268,10 @@ class Version:
         for other, doc in self.docs.items():
             if other == file or not ids:
                 continue
-            own = doc.ids.keys() | {name for node in doc.nodes for name in (*node.declared, *node.functions)}
-            # `PropertyChanges { label.text: "x" }` of Qt 6.
-            heads = {name.partition(".")[0] for node in doc.nodes for name in node.values if "." in name}
-            for uses in (heads, *(region.uses for region in list_regions(doc))):
-                if used := uses & ids - own if doc.root else uses & ids & self.traces.lent_ids[doc]:
+            # The second one is `PropertyChanges { label.text: "x" }` of Qt 6.
+            for node, uses in [*((region.node, region.uses) for region in list_regions(doc)),
+                               *((node, {name.partition(".")[0] for name in node.values if "." in name}) for node in doc.nodes)]:
+                if (used := uses & ids) and (used := used - find_own(doc, node) if node else used & self.traces.lent_ids[doc]):
                     raise Cold(f"{other} uses the id {min(used)} of {file}")
 
     def refuse_other_traces(self, new):

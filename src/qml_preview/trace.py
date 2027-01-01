@@ -615,6 +615,12 @@ def find_unit(node):
     return next(part for part in list_around(node) if is_unit(part))
 
 
+def find_own(doc, node):
+    """The ids and the names that code of an object finds in its own file, before those of the file that uses it."""
+    around = [part for part in list_around(node) if part is node or is_unit(part)]
+    return {other.id for other in doc.nodes if other.id and find_unit(other) in around} | {name for part in around for name in (*part.declared, *part.functions)}
+
+
 class Text:
     """The text of a file, with additions."""
 
