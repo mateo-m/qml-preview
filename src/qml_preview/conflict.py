@@ -77,28 +77,30 @@ def find_target(doc, node):
 def find_setters(doc, list_bases):
     """What the states, bindings and animations of a file set: the object, or None for one that we do not know, and the path."""
     for node in doc.nodes:
-        # `component Fallback: Binding {}`
-        *_, kind = (read_type(part) for part in (node, *list_bases(node)))
-        if kind in ("PropertyChanges", "AnchorChanges", "Binding") and not node.on:
+        # `component Fallback: Binding {}`. The app can also have another type with the name of one of Qt, in a folder that this file does not use.
+        kinds = {read_type(part) for part in (node, *list_bases(node))}
+        setters = kinds & {"PropertyChanges", "AnchorChanges", "Binding"}
+        if setters and not node.on:
             target = find_target(doc, node)
-            paths = [*list_text(node, "property")] if kind == "Binding" else []
+            paths = [*list_text(node, "property")] if "Binding" in setters else []
             for name in node.values:
                 first, _, rest = name.partition(".")
                 if rest and (first in doc.ids or "target" not in node.values):
                     # `Binding { box.width: 50 }` of Qt 6.
                     yield find_object(doc, node, first), rest
-                elif kind != "Binding" and name not in ("explicit", "restoreEntryValues", "target"):
+                elif setters != {"Binding"} and name not in ("explicit", "restoreEntryValues", "target"):
                     paths.append(name)
             for path in paths:
                 yield target, path
-        elif re.search("Anim|Action$", kind) or node.on:
+        elif node.on or any(re.search("Anim|Action$", kind) for kind in kinds):
             around = [*list_around(node)]
             if any(read_type(part) in ("Behavior", "Transition") for part in around):
                 continue
             if node.on:
                 yield node.parent, node.on
             elif not any(part.on for part in around):
-                paths = [*list_text(node, "property", "properties")] or ([kind.removesuffix("Animator").lower()] if kind.endswith("Animator") else [])
+                paths = [*list_text(node, "property", "properties")] or [
+                    kind.removesuffix("Animator").lower() for kind in kinds if kind.endswith("Animator")]
                 for path in paths:
                     yield find_target(doc, node), path
 

@@ -849,13 +849,8 @@ def test_a_script_with_its_own_qt_gives_no_binding(app, name):
         assert save(check, app, "main.qml", "'old'", "'new'") == HOT
 
 
-@pytest.mark.parametrize("code", ["function other(Qt) { return Qt.a }", "function other(a, Qt) { var b = a\nreturn [Qt, b] }",
-                                  "function other() { for (var Qt = 0, a = 2; Qt < a; Qt++) { a -= Qt } return Qt }", "function other() { if (1) { var Qt = 1 } return Qt }",
-                                  "function other() { for (let a = 0, Qt = 2; a < Qt; a++) show(Qt) }", "function other() { let [a, Qt] = [1, 2]; return Qt }",
-                                  "function other() { var a, Qt; Qt = 1; return Qt }", "function other() { const { a: Qt } = { a: 1 }; return [a => Qt] }",
-                                  "function other() { try { show() } catch (Qt) { return Qt } }", "var other = Qt => Qt + 1", "var other = (a, Qt) => { return Qt }",
-                                  "var a = 1; function Qt(b) { return b }; a = Qt(a)", "function other() { return [1].map(function(Qt) { return Qt }) }",
-                                  "function other() { return [1].map(function(a, { b: [Qt], c }) { return [Qt, c] }) }", "var other = (a, ...Qt) => Qt"])
+@pytest.mark.parametrize("code", ["function other(Qt) { return Qt.a }", "function other() { let [a, Qt] = [1, 2]; return Qt }", "var other = (a, ...Qt) => Qt[0]",
+                                  "var a = 1; function Qt(b) { return b }; a = Qt(a)", "var other = Qt"])
 def test_a_script_with_its_own_qt_in_a_part_of_it_gives_no_binding(app, code):
     write_app(app, "Item { Text { text: 'old' } Text { text: Logic.show(1) } }", {"logic.js": f"{code}\nfunction show(value) {{ return value }}"})
     app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
@@ -864,26 +859,30 @@ def test_a_script_with_its_own_qt_in_a_part_of_it_gives_no_binding(app, code):
 
 
 @pytest.mark.parametrize("code", ["function title(page) { { let Qt = 1 } return Qt.binding(function() { return page.word }) }",
-                                  "for (let Qt of [1]) {} function title(page) { return Qt.binding(function() { return page.word }) }",
-                                  "var next = 0\nif (next) next++, Qt = {}\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
-                                  "var count = 1\ncount++, Qt.callLater(Date)\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
-                                  "function other(a) { if (a) { let Qt = 1 } else { var b = 1 } }\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
-                                  "function other(Qt) { return Qt.binding(() => word) }\nfunction title(page) { const word = 1; return other(Qt) || Qt.binding(() => page.word) }",
-                                  "var other = Qt => 1, title = page => Qt.binding(() => page.word)", "var other = Qt => 1\nvar title = page => Qt.binding(() => page.word)",
+                                  "function title(page) { return read({ var: 'word' }, page) }\nfunction read(rule, page) { show(rule.var, Qt.binding(function() { return page[rule.var] }))\nreturn made }\nvar made; function show(name, value) { made = value }",
                                   "function other(a = Qt) { return a }\nfunction title(page) { return other().binding(() => page.word) }",
-                                  "function title(page) { const { [Qt.binding(() => 1) && 'word']: word } = page; return Qt.binding(() => page.word) }",
                                   "function title(page, make = page.other ? page.other : Qt) { return make.binding(() => page.word) }",
-                                  "function other({ Qt: a }, [b = 1 ? 2 : Qt]) { return b }\nfunction title(page) { return Qt.binding(() => page.word) }",
-                                  "function title(page) { for (let Qt = 0; Qt < 0;); return Qt.binding(() => page.word) }",
-                                  "function title(page) { for (let Qt of [1]) if (Qt) { page.count } return Qt.binding(() => page.word) }",
-                                  "function title(page) { for (let Qt = 0; Qt < 1; Qt++) page.count\nreturn Qt.binding(() => page.word) }",
-                                  "function title(page) { var a = 1\nif (a) a++, Qt\nreturn Qt.binding(() => page.word) }",
+                                  "function title(page) { const { binding } = Qt; return binding(() => page.word) }",
+                                  "function title(page) { const { binding: follow } = Qt; return follow(() => page.word) }",
+                                  "function title(page, make = Qt.binding) { return make(() => page.word) }",
+                                  "function title(page) { const name = 'binding'; return Qt[name](() => page.word) }",
+                                  "function title(page) { all: for (let Qt of [1]) { continue all } return Qt.binding(() => page.word) }",
                                   "function title(page) { var q = Qt; function other() { var Qt = 1 } return q.binding(function() { return page.word }) }"])
 def test_a_qt_in_a_part_of_a_script_hides_no_binding(app, code):
     write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }",
               {"logic.js": code})
     app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
     with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        assert check.evaluate("label.text") == "first"
+
+
+@pytest.mark.parametrize(("type", "line"), [("Binding", "target: label; property: 'text'; value: word"), ("PropertyAnimation", "target: label; property: 'text'; to: word; duration: 0; running: true")])
+def test_another_type_with_the_name_of_one_of_qt_hides_nothing(app, type, line):
+    write_app(app, f"Item {{ property string word: 'first'; Text {{ id: label; text: 'old' }} {type} {{ {line} }} }}", {
+        f"other/{type}.qml": "import QtQuick 2.15\nQtObject { property string keys: 'Ctrl+S' }"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("label.text") == "first"
         assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
         assert check.evaluate("label.text") == "first"
 
