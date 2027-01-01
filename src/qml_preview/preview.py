@@ -206,9 +206,14 @@ class Preview(QtCore.QObject):
             held = self.is_held, self.state
             self.keep_state()
             self.is_torn = self.is_held = True
-            reason = self.apply(update.job)
+            kept = self.state
+            try:
+                reason = self.apply(update.job)
+            finally:
+                # A keeper that waited can have put its state back while the update ran.
+                is_done, self.state = self.state is None, kept
             if not reason:
-                self.is_torn, self.is_held, self.state = False, False, held[1]
+                self.is_torn, self.is_held, self.state = False, False, None if is_done else held[1]
             elif self.evaluate("JSON.qmlPreview.isHalf") is False:
                 # It refused before its first change, thus what the page saves from now on is from a good version.
                 self.is_held, self.state = held

@@ -57,7 +57,7 @@ def list_text(node, *names):
     for name in names:
         if name in node.values:
             value = node.values[name]
-            yield from re.split(r"\s*,\s*", value.text[1:-1].strip()) if value.is_literal else [""]
+            yield from re.split(r"\s*,\s*", value.text[1:-1].strip()) if value.is_literal and "\\" not in value.text else [""]
 
 
 def find_object(doc, node, name):
@@ -74,10 +74,11 @@ def find_target(doc, node):
     return find_object(doc, node, node.values["target"].text) if "target" in node.values else None
 
 
-def find_setters(doc):
+def find_setters(doc, list_bases):
     """What the states, bindings and animations of a file set: the object, or None for one that we do not know, and the path."""
     for node in doc.nodes:
-        kind = read_type(node)
+        # `component Fallback: Binding {}`
+        *_, kind = (read_type(part) for part in (node, *list_bases(node)))
         if kind in ("PropertyChanges", "AnchorChanges", "Binding") and not node.on:
             target = find_target(doc, node)
             paths = [*list_text(node, "property")] if kind == "Binding" else []
@@ -107,9 +108,8 @@ class Files:
 
     def __init__(self, docs, read_names):
         self.docs, self.files, self.names = docs, {}, {}
-        self.users, self.roots, self.setters, self.keys = defaultdict(list), defaultdict(list), [], set()
+        self.users, self.roots, self.keys = defaultdict(list), defaultdict(list), set()
         for file, doc in docs.items():
-            self.setters += find_setters(doc)
             for region in list_regions(doc):
                 self.keys |= region.gives
             for node in doc.nodes:
@@ -119,10 +119,12 @@ class Files:
                     name for name, component in node.parent.components.items() if component is node}
                 for name in self.names[node]:
                     self.roots[name].append(node)
+        self.setters = [setter for doc in docs.values() for setter in find_setters(doc, self.list_bases)]
         if "" in self.keys:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
-            self.keys |= {token.text[1:-1] for doc in docs.values() for token in doc.tokens if token.kind == "text" and token.text[1:-1].isidentifier()}
+            # It can also be in `JSON.parse('{"name":5}')`.
+            self.keys |= {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"\w+", token.text)}
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""

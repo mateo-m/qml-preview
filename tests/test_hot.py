@@ -674,6 +674,25 @@ def test_a_new_page_keeps_its_first_values(app, call):
     "onWordChanged: { if (word) { var made = Qt.binding(function() { return word }) } label.text = made }",
     "signal prepare(var item); onPrepare: item.title = Qt.binding(function() { return word }); onWordChanged: { var made = {}; prepare(made); label.text = made.title }",
     "onWordChanged: { var maker = { give(item) { item.title = Qt.binding(function() { return word }) } }, made = {}; maker.give(made); label.text = made.title }",
+    "onWordChanged: label.text = Qt.b\\u0069nding(function() { return word })",
+    "onWordChanged: { // \u2028 label.text = Qt.binding(function() { return word })\n }",
+    # These names are not those of an object with values that a binding can go to.
+    "onWordChanged: { let {title = 1} = { title: 0 }; title = Qt.binding(function() { return word }); label.text = title }",
+    "onWordChanged: { let\ntitle = Qt.binding(function() { return word }); label.text = title }",
+    "onWordChanged: { let {title = Qt.binding(function() { return word })} = {}; label.text = title }",
+    "onWordChanged: { let card = {}; card.title = Qt.binding(function() { return word }); label.text = card.title } Item { id: card; property string title }",
+    "function fill(card) { card.title = Qt.binding(function() { return word }); label.text = card.title } onWordChanged: fill({}); Item { id: card; property string title }",
+    "signal hit(var card); onHit: { card.title = Qt.binding(function() { return word }); label.text = card.title } onWordChanged: hit({}); Item { id: card; property string title }",
+    "signal hit(var title); onHit: { title = Qt.binding(function() { return word }); label.text = title } onWordChanged: hit(1)",
+    "Item { id: card; property string title } Loader { sourceComponent: Item { property string copy: root.word; property var card: ({}); onCopyChanged: { "
+    "card.title = Qt.binding(function() { return root.word }); label.text = card.title } } } id: root",
+    "component Rows: Repeater { model: 1 }\nItem { id: card; property string title } Rows { Item { property string copy: root.word; property var card: ({}); onCopyChanged: { "
+    "card.title = Qt.binding(function() { return root.word }); label.text = card.title } } } id: root",
+    "component Box: Item { default property Component part; Loader { sourceComponent: parent.part } }\nItem { id: card; property string title } Box { Item { "
+    "property string copy: root.word; property var card: ({}); onCopyChanged: { card.title = Qt.binding(function() { return root.word }); label.text = card.title } } } id: root",
+    "property alias title: label.text; onWordChanged: title = Qt.binding(function() { return word })",
+    "id: root; property alias title: label.text; onWordChanged: root.title = Qt.binding(function() { return word })",
+    "onWordChanged: eval(\"label.text = Qt['binding'](function() { return word })\")",
     "property /* a */var/* b */ item: ({}); onWordChanged: { item.title = Qt.binding(function() { return word }); label.text = item.title }",
 ])
 def test_an_update_keeps_a_binding_from_another_place(app, code):
@@ -684,6 +703,69 @@ def test_an_update_keeps_a_binding_from_another_place(app, code):
         assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
         check.evaluate("word = 'next'")
         assert check.evaluate("label.text") == "next"
+
+
+@pytest.mark.parametrize("name", ["body.js", "body.JS", "body.cjs", "body.js.inc"])
+def test_an_update_keeps_a_binding_from_an_included_file(app, name):
+    write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }", {
+        "logic.js": f"Qt.include('{name}')", name: "function title(page) { var q = Qt; return q.binding(function() { return page.word }) }"})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.evaluate("label.text") == "next"
+
+
+def test_a_text_about_bindings_does_not_stop_updates(app):
+    write_app(app, "Item { Text { text: 'old' } }", {"notes.md": "The binding of Qt isn't `hot`.", "empty.txt": ""})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+
+
+@pytest.mark.parametrize("code", ["component Fallback: Binding { when: true }\nFallback { target: label; property: 'text'; value: word }",
+                                  "Fallback { target: label; property: 'text'; value: word }", "Binding { target: label; property: 'te\\u0078t'; value: word }"])
+def test_a_type_made_from_a_binding_counts_as_one(app, code):
+    files = {} if "component" in code else {"Fallback.qml": "import QtQuick 2.15\nBinding { when: true }"}
+    write_app(app, f"Item {{ property string word: 'parent'; Text {{ id: label; text: 'old' }}\n{code} }}", files)
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") != HOT
+        assert check.evaluate("label.text") == "parent"
+
+
+@pytest.mark.parametrize("code", [
+    "Component.onCompleted: badge.width = Qt.binding(function() { return size })", "Component.onCompleted: if (size) badge.width = Qt.binding(function() { return size })",
+    "Component.onCompleted: { if (!size) size = 1; else badge.width = Qt.binding(function() { return size }) }",
+    "onSizeChanged: height = Qt.binding(() => size)", "Timer { onTriggered: {} } function place() { if (size < 0) return\nheight = size\nheight = Qt.binding(function() { return size }) }",
+    "Loader { id: row; sourceComponent: Item {} onLoaded: badge.width = Qt.binding(function () { return row.item ? row.item.width : badge.width; }) }",
+])
+def test_a_plain_binding_from_code_stops_only_its_own_name(app, code):
+    write_app(app, f"Item {{ property int size: 80\nText {{ text: 'old' }}\nRectangle {{ id: badge; width: 5; height: 5 }}\n{code}\n}}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        name = "width" if "badge" in code else "height"
+        assert save(check, app, "main.qml", f"{name}: 5", f"{name}: 6") == f"opened again: code can give {name} a binding"
+
+
+@pytest.mark.parametrize("name", ["tool.mjs", "tool.js"])
+def test_a_script_with_its_own_qt_gives_no_binding(app, name):
+    export = "export " if name.endswith("mjs") else ""
+    write_app(app, "Item { Text { text: 'old' } Text { text: Tool.show(1) } }", {
+        name: f"var q=e=>e,Qt=e=>e+1;function other(e){{return [e].map(Qt)}}\n{export}function show(e){{if(Qt(e))return String(Qt(e))}}"})
+    app.change("app/main.qml", "Item {", f'import "{name}" as Tool\nItem {{')
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["old", "2"]
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+
+
+@pytest.mark.parametrize("code", ["function title(page) { { let Qt = 1 } return Qt.binding(function() { return page.word }) }",
+                                  "function title(page) { var q = Qt; function other() { var Qt = 1 } return q.binding(function() { return page.word }) }"])
+def test_a_qt_in_a_part_of_a_script_hides_no_binding(app, code):
+    write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }",
+              {"logic.js": code})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
+        assert check.evaluate("label.text") == "first"
 
 
 @pytest.mark.skipif("qt.version == 5", reason="Qt 6 has this syntax")
@@ -1172,6 +1254,24 @@ def test_a_cleared_field_waits_for_the_state_keeper(app):
         check.evaluate("next.forceActiveFocus()")
         assert save(check, app, "main.qml", "Item { TextInput", "Item { property int more: 1; TextInput") != HOT
         assert check.evaluate("entry.text") == ""
+
+
+@pytest.mark.parametrize("draft", ["eva", ""])
+def test_what_a_person_types_after_a_late_restore_stays(app, draft):
+    write_app(app, "Item { property bool isReady: false; property alias draft: field.text; TextInput { id: field } }", {})
+    app.write("preview/State.qml", "import QtQuick 2.15\nItem { id: keeper; property var app; property var text: null; signal restored(); "
+              "function read() { return app.draft } function restore(text) { keeper.text = text; finish() } "
+              "function finish() { if (app.isReady && text !== null) { app.draft = text; text = null; restored() } } "
+              "Connections { target: app; function onIsReadyChanged() { keeper.finish() } } }")
+    app.configure(keeper="preview/State.qml")
+    with open_hidden(app.folder) as check:
+        check.evaluate("draft = 'Ana'")
+        assert save(check, app, "main.qml", "Item {", "Item { property int one;") != HOT
+        assert save(check, app, "main.qml", "isReady: false", "isReady: true") == HOT
+        assert check.evaluate("draft") == "Ana"
+        check.evaluate(f"draft = '{draft}'")
+        assert save(check, app, "main.qml", "int one", "int two") != HOT
+        assert check.evaluate("draft") == draft
 
 
 def test_a_key_opens_the_app_again(hot):

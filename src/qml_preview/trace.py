@@ -41,6 +41,12 @@ CREATORS = {"createObject", "incubateObject", "push", "pushItem", "pushItems", "
 NUMBERS = {"count", "currentIndex", "index", "length"}
 # How a list, an object without functions of Qt, and the answer of a server start.
 DATA = {"[", "{", "JSON"}
+# These handlers get no values that the code does not name. `onClicked` has a `mouse`.
+NO_VALUES = re.compile(r"on\w+Changed|onLoaded|script|Component\.on(Completed|Destruction)")
+# A block starts after these, and not an object or a list of names.
+BEFORE_BLOCK = {")", "=>", "else", "do", "try", "finally"}
+# A statement can end after these words, at the end of their line.
+LINE_ENDS = {"break", "continue", "false", "null", "return", "this", "true"}
 # The functions of Qt itself and of JavaScript belong to these.
 CONSTANT = {"Array", "Date", "Infinity", "JSON", "Math", "NaN", "Number", "Object", "Promise", "Qt", "String", "Symbol"}
 
@@ -83,8 +89,8 @@ class Region:
     sets: set = field(default_factory=set)
     # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
     gives: set = field(default_factory=set)
-    # Whether it can give a value a binding, with `Qt.binding`.
-    binds: bool = False
+    # The names that it gives a binding, each after the id of its object or "": `card.title = Qt.binding(...)`. Both are "" for one that it does not tell.
+    bound: set = field(default_factory=set)
     # How each value starts that it gives to a name.
     starts: dict = field(default_factory=dict)
     # In `a.b[key]`, which name the code reads only shows when it runs. These are the last names before the brackets, such as `b`, or "".
@@ -153,8 +159,9 @@ def find_locals(tokens, pairs):
 class Reader:
     """Reads one region."""
 
-    def __init__(self, doc, region, params):
-        self.doc, self.region, self.tokens = doc, region, doc.find_tokens(region.start, region.end)
+    def __init__(self, doc, region, params, has_own_qt=False):
+        self.doc, self.region, self.tokens, self.has_own_qt = doc, region, doc.find_tokens(region.start, region.end), has_own_qt
+        self.params = {*re.findall(r"[\w$]+", params)}
         self.pairs = pair_brackets(self.tokens)
         self.places = find_locals(self.tokens, self.pairs)
         region.locals = {*self.places}
@@ -164,11 +171,12 @@ class Reader:
             if self.tokens[at].text == "=":
                 self.values[self.tokens[at - 1].text].add(self.tokens[at + 1].text)
         region.starts = self.values
-        for word in re.findall(r"[\w$]+", params):
+        for word in self.params:
             self.places[word].append((0, len(self.tokens)))
-            if word == "Qt":
-                # A parameter can have a binding as its first value.
-                region.binds = True
+        if "Qt" in self.params:
+            # A parameter can have a binding as its first value.
+            region.bound.add(("", ""))
+        self.words = {token.text for token in self.tokens}
         for at in range(len(self.tokens)):
             self.read(at)
 
@@ -284,7 +292,46 @@ class Reader:
     def is_binding(self, at):
         """Whether the `Qt` at `at` can give a value a binding. Code can also pass on `Qt` itself."""
         after = self.text(at + 2)
-        return self.text(at - 1) != "typeof" and (self.text(at + 1) not in (".", "?.") or after in ("binding", "[") or "\\" in after)
+        if self.text(at - 1) == "typeof" or self.has_own_qt and not self.is_member(at):
+            return False
+        return self.text(at + 1) not in (".", "?.") or after in ("binding", "[") or "\\" in after
+
+    def starts_statement(self, at):
+        if not at:
+            return not self.region.function
+        before = self.tokens[at - 1]
+        if before.text == "{":
+            return at == 1 or self.text(at - 2) in BEFORE_BLOCK
+        return before.text in (";", "}", ")", "else", "do") or self.tokens[at].is_on_new_line and (
+            before.text in LINE_ENDS or before.ends_expression and before.text not in KEYWORDS)
+
+    def find_bound(self, at):
+        """The id and the name that get a binding from the `Qt` at `at`. Only a value of an object uses a binding up, so it must not be able to go to
+        a variable, a plain object, or code that passes it on."""
+        region, unknown = self.region, ("", "")
+        if not region.node or region.kind == "binding" or region.function and region.function.is_expression or {"class", "eval", "with"} & self.words:
+            return unknown
+        if region.kind == "handler" and not region.function and not NO_VALUES.fullmatch(region.name):
+            return unknown
+        if [self.text(at + step) for step in (-1, 1, 2, 3)] != ["=", ".", "binding", "("]:
+            return unknown
+        end = self.pairs.get(at + 3, len(self.tokens)) + 1
+        if end < len(self.tokens) and self.text(end) not in (";", "}") and not (self.tokens[end].is_on_new_line and self.tokens[end].kind == "word"):
+            return unknown
+        first = at - 4 if self.text(at - 3) == "." else at - 2
+        if first < 0 or self.tokens[first].kind != "word" or self.tokens[at - 2].kind != "word" or not self.starts_statement(first):
+            return unknown
+        holder, name = self.text(first) if first < at - 2 else "", self.text(at - 2)
+        # Each name that a function or a block declares has something else after it.
+        for place, token in enumerate(self.tokens):
+            if token.text == (holder or name) and not self.is_member(place) and not (
+                    self.text(place + 1) == "." or not holder and self.text(place + 1) == "=" and self.starts_statement(place)):
+                return unknown
+        if (holder or name) in self.params | KEYWORDS:
+            return unknown
+        if holder and not any(node.id == holder and find_unit(node) is find_unit(region.node) for node in self.doc.nodes):
+            return unknown
+        return holder, name
 
     def is_data(self, name, at):
         """Whether all the values that this code gives to its own name are data."""
@@ -296,14 +343,17 @@ class Reader:
         if name == "[" and at and (self.tokens[at - 1].ends_expression or before == "?."):
             self.read_lookup(at)
         if token.kind == "sign":
+            if name == "\\":
+                # `Qt.b\u0069nding`
+                region.bound.add(("", ""))
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
             if name == "=" and (self.is_member(at - 1) or self.text(at - 1) == "]"):
                 region.sets.add(self.text(at - 1 if self.is_member(at - 1) else at - 2).strip("\"'"))
             return
-        if token.kind == "text" and "Qt.binding" in name:
-            # `Qt.createQmlObject("...")`
-            region.binds = True
+        if token.kind == "text" and (name[1:-1] == "Qt" or re.search(r"\bbinding\b", name)):
+            # `this["Qt"]`, and `Qt.createQmlObject("...")`
+            region.bound.add(("", ""))
         if token.kind == "text" and before == "[":
             # `this["text"]`
             region.words.add(name[1:-1])
@@ -315,7 +365,7 @@ class Reader:
         if name in KEYWORDS:
             return
         if name == "Qt" and self.is_binding(at):
-            region.binds = True
+            region.bound.add(self.find_bound(at))
         is_member, is_call = before in (".", "?."), after == "("
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
@@ -368,11 +418,21 @@ def find_data(docs):
     return {name for name in own if starts[name] and starts[name] <= DATA}
 
 
+def declares_qt(doc):
+    """Whether a script has its own `Qt`, as the short names of a built package can be."""
+    words = [token.text for token in doc.tokens]
+    if "Qt" not in words or ("function", "Qt") in zip(words, words[1:], strict=False):
+        return False
+    return any(last == len(words) and words[at] in ("var", "let", "const") for at, last in find_locals(doc.tokens, pair_brackets(doc.tokens)).get("Qt", ()))
+
+
 def read_regions(doc):
     """All the code of a file."""
+    has_own_qt = not doc.root and declares_qt(doc)
+
     def read(node, name, kind, part, function=None):
         region = Region(node, name, kind, part.start, part.end, function)
-        Reader(doc, region, function.params if function else "")
+        Reader(doc, region, function.params if function else "", has_own_qt)
         return region
 
     if not doc.root:
@@ -383,7 +443,7 @@ def read_regions(doc):
             yield read(None, function.name, "function", function, function)
         for start, end in [*parts, (at, len(doc.text))]:
             region = Region(None, "", "script", start, end)
-            Reader(doc, region, "")
+            Reader(doc, region, "", has_own_qt)
             yield region
     for node in doc.nodes:
         for name, value in (*node.aliases.items(), *node.values.items()):
@@ -405,7 +465,7 @@ def list_regions(doc):
 class Traces:
     """What the preview must hear from the code of all the files of a version."""
 
-    def __init__(self, docs):
+    def __init__(self, docs, bound):
         self.docs, self.homes = docs, {region: doc for doc in docs.values() for region in list_regions(doc)}
         regions = [*self.homes]
         # The ids that a script can have from the file that imports it.
@@ -427,8 +487,12 @@ class Traces:
         while more := {name for name, parts in self.functions.items() if name not in self.effects and any(part.words & self.effects for part in parts)}:
             self.effects |= more
         self.data = find_data(docs)
-        # A binding can go through variables, objects and functions first, so the code does not tell which value gets it.
-        self.binds = any(region.binds for region in regions)
+        # A name can be one of the values of a signal.
+        given = {word for doc in docs.values() for node in doc.nodes for text in node.others for word in re.findall(r"\w+", text)}
+        # An object in a type of the app can be a component of its own. What is in it can then have a value with the name of an id around it.
+        is_unclear = any(takes_component(node) for doc in docs.values() for node in doc.nodes)
+        # The names of the values that code gives a binding, with "" for one that it does not tell.
+        self.bound = {*bound, *("" if (holder or name) in given or holder and is_unclear else name for region in regions for holder, name in region.bound)}
         # The names of functions that can run for code that runs on its own.
         self.tracked, new = set(), set()
         for region in regions:
@@ -528,6 +592,19 @@ CLOSED = {"AnchorChanges", "ListElement", "ListModel", "PropertyChanges", "Scrip
 def is_unit(node):
     """Whether an object can come and go without the one around it."""
     return node.role != "child" or not node.parent or read_type(node.parent) in HOLDS_COMPONENT
+
+
+def takes_component(node):
+    """Whether it is the root of a type of the app that can take a component between its brackets, in place of an object."""
+    if is_unit(node) and read_type(node) in HOLDS_COMPONENT - {"Component"}:
+        return True
+    return any("default" in header and ("Component" in header or "alias" in header and name in node.aliases and node.aliases[name].text.rpartition(
+        ".")[2].strip() not in ("children", "data", "resources")) for name, header in node.declared.items())
+
+
+def find_unit(node):
+    """The object around it, or itself, that has its own ids."""
+    return next(part for part in list_around(node) if is_unit(part))
 
 
 class Text:

@@ -125,6 +125,17 @@ def is_code(node, name):
     return is_handler(name)
 
 
+def can_bind(path):
+    """Whether the code in a file with any ending can give a value a binding."""
+    data = path.read_bytes() if path.stat().st_size < 10_000_000 else b""
+    if b"binding" not in data:
+        return False
+    try:
+        return any(region.bound for region in list_regions(read_script(data.decode())))
+    except (Unreadable, UnicodeDecodeError):
+        return bool(re.search(rb"\bQt\W{1,20}binding\b", data))
+
+
 def add_marks(doc, file, version, traces, top=None):
     """The text of a QML file, or of its object `top`, with our additions."""
     names, text = Names(file, version), Text(doc.text)
@@ -256,8 +267,8 @@ def align(old, new, place, can_mix):
 class Version:
     """All the files of an app that `syntax.py` can read, and what `trace.py` and `conflict.py` find in them."""
 
-    def __init__(self, docs, read_names):
-        self.docs, self.traces = docs, Traces(docs)
+    def __init__(self, docs, read_names, bound=()):
+        self.docs, self.traces = docs, Traces(docs, bound)
         self.files = Files(docs, read_names)
         self.regions = {(region.node or doc, region.name): region for region, doc in self.traces.homes.items()}
 
@@ -288,8 +299,8 @@ class Comparison:
         self.file, self.was, self.now, self.count, self.hidden = file, old, new, count, hidden
         self.old, self.new = old.docs[file], new.docs[file]
         self.names = Names(file, count // PARTS)
-        # Whether code of the app can give a value a binding.
-        self.binds = old.traces.binds or new.traces.binds
+        # The names that code of the app gives a binding.
+        self.bound = old.traces.bound | new.traces.bound
         # The jobs, for each of them, its object and the ids that its code uses, and the names of the values that they set.
         self.jobs, self.uses, self.paths = [], [], set()
         # The objects that go, also for a new one in their place, and those that come.
@@ -418,7 +429,7 @@ class Comparison:
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
             try:
-                if self.binds:
+                if self.bound:
                     raise
                 self.refuse_running(self.was, old)
                 if name or read_type(new.parent) in HOLDS_COMPONENT:
@@ -481,9 +492,10 @@ class Comparison:
         if not files.is_safe(node, name):
             raise Cold(f"{place} does more than to change what a person sees")
         files.refuse_conflict(node, name, self.find_place(node))
-        if self.binds:
+        paths = files.find_paths(node, name)
+        if is_given(paths, self.bound):
             raise Cold(f"code can give {name} a binding")
-        self.paths |= files.find_paths(node, name)
+        self.paths |= paths
         if not is_there and any(overlap(name, other) for base in files.list_bases(node) for other in base.values):
             raise Cold(f"{place} can also have a value in {node.type}")
 
@@ -642,6 +654,8 @@ class Hot:
         self.runtime = "qrc:/qml-preview/runtime.js" if is_program else Path(__file__).with_name("runtime.js").as_uri()
         self.folder, self.running, self.has_new_font = folder, place / "0", False
         self.version, self.docs, self.plain, self.now = 0, {}, set(), None
+        # It has "" if a file that is neither QML nor one of `SCRIPTS` can give a value a binding.
+        self.bound = set()
         # The names of functions that code on its own can call only since an update. The open files do not tell when these run.
         self.hidden = set()
         # The names of the values that updates set. A late object first gets the values of the code that makes it, and then those.
@@ -680,7 +694,9 @@ class Hot:
                 except Unreadable:
                     self.docs.pop(name, None)
                     self.unreadable.add(name)
-        self.now = Version(dict(self.docs), self.find_names)
+        # Code can also be in a file with another ending, such as `Qt.include("parts.inc")`.
+        self.bound = {"" for name in names if not name.endswith((".qml", *SCRIPTS, *PICTURES, *FONTS)) and can_bind(self.folder / name)}
+        self.now = Version(dict(self.docs), self.find_names, self.bound)
         for name in names:
             source, target = self.folder / name, self.running / name
             data = self.mark(name).encode() if name.endswith((".qml", *SCRIPTS)) else None
@@ -750,7 +766,7 @@ class Hot:
                 except Unreadable as error:
                     raise Cold(f"{name} has a syntax that the preview does not know: {error}") from None
         self.refuse_unseen(docs)
-        new = Version(self.docs | docs, self.find_names) if docs else self.now
+        new = Version(self.docs | docs, self.find_names, self.bound) if docs else self.now
         self.now.refuse_other_traces(new)
         changes = {name: Comparison(name, self.now, new, self.version * PARTS, self.hidden) for name in docs}
         for name, change in changes.items():
@@ -767,10 +783,10 @@ class Hot:
             if name == self.entry and (lost := gone & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, gone | made)
-        if self.paths and new.traces.binds or is_given(self.paths, new.files.keys - self.now.files.keys):
+        if is_given(self.paths, new.traces.bound - self.now.traces.bound | new.files.keys - self.now.files.keys):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.
-        if any(change.binds and change.gone for change in changes.values()) and any(change.made for change in changes.values()):
+        if any(change.bound and change.gone for change in changes.values()) and any(change.made for change in changes.values()):
             raise Cold("code can give the changed part a binding")
         for name, change in changes.items():
             if name.endswith(SCRIPTS) and change.jobs:
