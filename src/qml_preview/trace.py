@@ -100,7 +100,7 @@ class Region:
     keys: set = field(default_factory=set)
     # The members that it gives a value: `values.width = 5`.
     sets: set = field(default_factory=set)
-    # The names of the first values that it gives to new objects, with "" for those that it does not name itself.
+    # The names of the first values that it gives to new objects, with "" for those that it does not name itself, each after the name of what makes it.
     gives: set = field(default_factory=set)
     # The names that it gives a binding, each after the id of its object or "": `card.title = Qt.binding(...)`. Both are "" for one that it does not tell.
     bound: set = field(default_factory=set)
@@ -279,23 +279,41 @@ class Reader:
         end, start = self.pairs.get(at, at), at + 1
         while start < end:
             yield start
-            while start < end and self.text(start) != ",":
-                start = self.pairs.get(start, start) + 1
-            start += 1
+            start = self.find_end(start) + 1
+
+    def find_end(self, at):
+        """Where a part ends in its brackets."""
+        while at < len(self.tokens) and self.text(at) not in (",", ")", "]", "}"):
+            at = self.pairs.get(at, at) + 1
+        return at
+
+    def is_simple(self, at, end):
+        """Whether a part can only be a text, a number, a function, an object of the file or nothing."""
+        return end == at + 1 and (self.tokens[at].kind != "word" or self.text(at) in ("false", "null", "true", "undefined")
+                                 or self.text(at) in self.doc.ids and not self.is_local(at)) or (
+            self.text(at) == "StackView" and end == at + 3 or self.text(at) == "function" and self.text(end - 1) == "}" or self.text(self.pairs.get(at, at) + 1) == "=>")
 
     def list_given(self, name, at):
         """The names of the first values in a call of one of `CREATORS`, with its bracket at `at`."""
         parts = [*self.split(at)]
         if name in ("push", "pushItem", "pushItems", "replace", "replaceCurrentItem"):
-            # `push([page, { width: 5 }])`
-            parts = parts[1:] + [part for list_at in parts[:1] if self.text(list_at) == "[" for part in [*self.split(list_at)][1:]]
+            first, parts = parts[:1], parts[1:]
+            for page in first:
+                is_whole = self.pairs.get(page) == self.find_end(page) - 1
+                if is_whole and self.text(page) == "[":
+                    # `push([page, { width: 5 }])`
+                    parts += [*self.split(page)][1:]
+                elif not (is_whole and self.text(page) == "{" and "properties" not in map(self.text, self.split(page)) or self.is_simple(page, self.find_end(page))):
+                    # Other code can make the list, as in `push(isNew ? [page, { width: 5 }] : other)`.
+                    yield ""
         else:
             parts = parts[:1] if name == "setInitialProperties" else parts[1:2]
         for part in parts:
-            while self.text(part) == "(":
-                part += 1
-            if self.text(part) != "{":
-                if self.tokens[part].kind == "word" and self.text(part) not in ("StackView", "false", "function", "null", "true", "undefined"):
+            end = self.find_end(part)
+            while self.text(part) == "(" and self.pairs.get(part) == end - 1:
+                part, end = part + 1, end - 1
+            if self.text(part) != "{" or self.pairs.get(part) != end - 1:
+                if not self.is_simple(part, end):
                     yield ""
                 continue
             for key in self.split(part):
@@ -347,6 +365,9 @@ class Reader:
     def read(self, at):
         region, token = self.region, self.tokens[at]
         name, before, after = token.text, self.text(at - 1), self.text(at + 1)
+        if name == "{":
+            # `{ title }`
+            region.keys |= {self.text(key) for key in self.split(at) if self.tokens[key].kind == "word" and self.find_end(key) == key + 1}
         if name == "[" and at and (self.tokens[at - 1].ends_expression or before == "?."):
             self.read_lookup(at)
         if token.kind == "sign":
@@ -378,6 +399,9 @@ class Reader:
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
             return
+        if name in CREATORS and not is_call:
+            # `const make = page.createObject`
+            region.gives.add(("", ""))
         if not is_member and self.is_local(at):
             return
         if not is_member:
@@ -398,7 +422,9 @@ class Reader:
             return
         region.calls.add(name)
         if name in CREATORS:
-            region.gives |= {*self.list_given(name, at + 1)}
+            # Only `rows.push(row)` tells that it can be a list.
+            maker = self.text(holder) if is_member and (self.is_member(holder) or not self.is_local(holder)) else ""
+            region.gives |= {(maker, key) for key in self.list_given(name, at + 1)}
         if name == "eval":
             region.lookups.add("")
             region.finds.add("")

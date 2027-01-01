@@ -260,7 +260,7 @@ class Version:
 
     def __init__(self, docs, read_names):
         self.docs, self.traces = docs, Traces(docs)
-        self.files = Files(docs, read_names)
+        self.files = Files(docs, read_names, self.traces.data)
         self.regions = {(region.node or doc, region.name): region for region, doc in self.traces.homes.items()}
 
     def refuse_outer_use(self, file, ids):
@@ -626,7 +626,8 @@ class Comparison:
         bindings = [region for _, region in regions if region.kind in ("binding", "function")]
         while True:
             for node, name in todo:
-                names |= {name.partition(".")[0], name.rpartition(".")[2]}
+                paths = files.find_paths(node, name) if node else {name}
+                names |= {part for path in paths for part in (path.partition(".")[0], path.rpartition(".")[2])}
                 if files.can_resize(node, name.partition(".")[0]):
                     names |= SIZES
             todo = [(region.node, region.name) for region in bindings if is_read(region)]
@@ -774,10 +775,9 @@ class Hot:
             if self.is_program and any("objectName" in node.values for node in found):
                 raise Cold("the program can find the changed object by its name")
             # `evaluate` of a check sees the ids of the entry, and Qt cannot give an id to another object.
-            gone, made = (list_wide_ids(nodes) for nodes in (change.gone, change.made))
-            if name == self.entry and (lost := gone & change.new.ids.keys()):
+            if name == self.entry and (lost := list_wide_ids(change.gone) & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
-            new.refuse_outer_use(name, gone | made)
+            new.refuse_outer_use(name, {node.id for node in (*change.gone, *change.made) if node.id})
         if is_given(self.paths, new.traces.bound - self.now.traces.bound | new.files.keys - self.now.files.keys):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.

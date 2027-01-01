@@ -1107,6 +1107,63 @@ def test_an_id_in_a_delegate_does_not_hide_the_one_of_a_user(app, inner, is_hot)
         assert (save(check, app, "Card.qml", *STRUCTURE) == HOT) is is_hot
 
 
+@pytest.mark.parametrize("values", ["!isNew ? { title: 'set' } : { title: 'other' }", "[{ title: 'other' }, { title: 'set' }][Number(!isNew)]", "({ a: { title: 'set' } }).a", "(title => ({ title }))('set')"])
+@pytest.mark.parametrize("line", ["Loader { Component.onCompleted: setSource('Card.qml', VALUES) }", "Component { id: page; Card {} } Component.onCompleted: page.createObject(root, VALUES)",
+                                  "StackView { Component.onCompleted: push('Card.qml', VALUES) }", "StackView { Component.onCompleted: push(isNew ? 'Card.qml' : [Qt.resolvedUrl('Card.qml'), VALUES]) }"])
+def test_code_can_make_the_first_values_in_any_way(app, line, values):
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root; property bool isNew: false\n{line.replace('VALUES', values)} }}", {
+        "Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title; color: 'white' }"})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["set"]
+        assert save(check, app, "Card.qml", "'old'", "'new'").startswith("opened again: ")
+        assert check.read_texts() == ["set"]
+
+
+@pytest.mark.parametrize("line", ["page.push([{ text: 'a' }])", "list.push({ text: 'a' }); list.push('text')", "list.push(() => 'text'); list.push(function() {}); list.push(page)"])
+def test_a_list_gives_no_first_values(app, line):
+    write_app(app, f"Item {{ id: page; property var list: []\nfunction push(value) {{}}\nCard {{}} Component.onCompleted: {{ {line} }} }}", {
+        "Card.qml": "import QtQuick 2.15\nText { text: 'old' }"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "Card.qml", "'old'", "'new'") == HOT
+
+
+@pytest.mark.parametrize(("key", "base", "card", "old", "new"), [
+    ("highlight", "property alias highlight: title.font.bold; font.weight: Font.Light", "", "Font.Light", "Font.Normal"),
+    ("thickness", "property alias thickness: title.font.weight; font.bold: false", "", "false", "!true"),
+    ("heading", "property alias heading: title.text", "text: 'old'", "'old'", "'new'"),
+    ("text", "property alias heading: title.text", "heading: 'old'", "'old'", "'new'"),
+    ("caption", "property alias heading: title.text; property alias caption: title.text", "heading: 'old'", "'old'", "'new'")])
+@pytest.mark.parametrize("line", ["Loader { Component.onCompleted: setSource('Card.qml', VALUES) }", "Component { id: page; Card {} } Component.onCompleted: page.createObject(root, VALUES)"])
+def test_code_gives_a_first_value_under_another_name(app, line, key, base, card, old, new):
+    value = {"highlight": "true", "thickness": "Font.Black"}.get(key, "'set'")
+    write_app(app, f"Item {{ id: root\n{line.replace('VALUES', f'{{ {key}: {value} }}')} }}", {
+        "Heading.qml": f"import QtQuick 2.15\nText {{ id: title; font.letterSpacing: 2; {base} }}", "Card.qml": f"import QtQuick 2.15\nHeading {{ {card} }}"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "Card.qml" if card else "Heading.qml", old, new).endswith(f"can set {'font.weight' if key == 'highlight' else 'font.bold' if key == 'thickness' else card.partition(':')[0]}")
+        assert save(check, app, "Heading.qml", "letterSpacing: 2", "letterSpacing: 3") == HOT
+
+
+@pytest.mark.parametrize("use", ["Binding { target: label; property: 'text'; value: 'set' }", "Text { text: label.text }"])
+def test_a_component_uses_the_id_of_a_row(app, use):
+    write_app(app, "Item { Repeater { model: 1; delegate: Item { Text { id: label; text: 'old'; color: 'white' } Compact {} } } }", {
+        "Compact.qml": f"import QtQuick 2.15\nItem {{ {use} }}"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", *STRUCTURE).startswith("opened again: ")
+
+
+@pytest.mark.parametrize("code", ["Component.onCompleted: first = text", "onTextChanged: if (!first) first = text", "property string shown: text; onShownChanged: if (!first) first = shown"])
+def test_code_reads_a_value_that_an_alias_sets_after_the_update(app, code):
+    write_app(app, "Item { Loader { id: pane; active: false; sourceComponent: Card { heading: 'old' } } }", {
+        "Card.qml": f"import QtQuick 2.15\nText {{ id: title; property alias heading: title.text; property string first\n{code} }}"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        check.evaluate("pane.active = true")
+        # The new card first had the old value, thus the app opens again.
+        check.wait_until(lambda: not check.evaluate("pane.active"), "a new start")
+        check.evaluate("pane.active = true")
+        assert check.evaluate("pane.item.first") == "new"
+
+
 @pytest.mark.parametrize("end", ["\n", "\r\n", "\r", "\u2028", "\u2029"])
 def test_a_text_can_go_on_in_the_next_line(end):
     assert read_escapes(f"bin\\{end}ding") == "binding"

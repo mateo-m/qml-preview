@@ -134,14 +134,15 @@ def is_held(doc, names, list_bases):
 
 
 class Files:
-    """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
+    """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component, and
+    `data` has the names that only have lists and plain objects."""
 
-    def __init__(self, docs, read_names):
+    def __init__(self, docs, read_names, data):
         self.docs, self.files, self.names = docs, {}, {}
         self.users, self.roots, self.keys = defaultdict(list), defaultdict(list), set()
         for file, doc in docs.items():
             for region in list_regions(doc):
-                self.keys |= region.gives
+                self.keys |= {key for maker, key in region.gives if maker not in data}
             for node in doc.nodes:
                 self.files[node] = file
                 self.users[read_type(node)].append(node)
@@ -296,7 +297,7 @@ class Files:
                 raise Cold(f"the anchors set {name} at {place}")
         if any(overlap(name, other) for user in users for other in user.values):
             raise Cold(f"{name} at {place} can have another value where the component is used")
-        if is_unit(node) and name.partition(".")[0] in self.keys:
+        if not seen and any(is_own and is_unit(part) and path.partition(".")[0] in self.keys for part, path, is_own in self.find_places(node, name)):
             raise Cold(f"the code that makes the object at {place} can set {name}")
         if seen and any(overlap(name, other) for other in node.values):
             raise Cold(f"{name} at {place} also gets a value through an alias")
