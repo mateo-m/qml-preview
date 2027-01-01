@@ -866,6 +866,7 @@ def test_a_script_with_its_own_qt_in_a_part_of_it_gives_no_binding(app, code):
                                   "function title(page) { const { binding: follow } = Qt; return follow(() => page.word) }",
                                   "function title(page, make = Qt.binding) { return make(() => page.word) }",
                                   "function title(page) { const name = 'binding'; return Qt[name](() => page.word) }",
+                                  "function title(page) { return Qt['b\\u0069nding'](() => page.word) }", "function title(page) { return Qt['bind\\ing'](() => page.word) }",
                                   "function title(page) { all: for (let Qt of [1]) { continue all } return Qt.binding(() => page.word) }",
                                   "function title(page) { var q = Qt; function other() { var Qt = 1 } return q.binding(function() { return page.word }) }"])
 def test_a_qt_in_a_part_of_a_script_hides_no_binding(app, code):
@@ -885,6 +886,52 @@ def test_another_type_with_the_name_of_one_of_qt_hides_nothing(app, type, line):
         assert check.evaluate("label.text") == "first"
         assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
         assert check.evaluate("label.text") == "first"
+
+
+BANNER = "import QtQuick 2.15\nItem { property Text contentItem: Text { text: 'old' }; children: [contentItem] }"
+
+
+@pytest.mark.parametrize(("body", "files"), [
+    # The `label` outside the row is the alias. The one in the row has another component.
+    ("property alias label: title; Text { id: title; text: 'old' } ListView { model: 1; delegate: Text { id: label } }\n"
+     "states: State { when: true; PropertyChanges { target: label; text: root.word } }", {}),
+    ("property alias label: title; Text { id: title; text: 'old' } Loader { active: false; sourceComponent: Text { id: label } }\n"
+     "Binding { target: label; property: 'text'; value: root.word }", {}),
+    ("Banner { id: banner } states: State { when: true; PropertyChanges { target: banner; contentItem.text: root.word } }", {"Banner.qml": BANNER}),
+    ("Banner { id: banner } Binding { target: banner; property: 'contentItem.text'; value: root.word }", {"Banner.qml": BANNER}),
+    ("Banner { contentItem.text: root.word }", {"Banner.qml": BANNER})])
+def test_a_value_that_something_else_sets_through_another_name_stays(app, body, files):
+    write_app(app, f"Item {{ id: root; property string word: 'first'; {body} }}", files)
+    file = "Banner.qml" if files else "main.qml"
+    with open_hidden(app.folder) as check:
+        assert "first" in check.read_texts()
+        assert save(check, app, file, "'old'", "'new'").startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert "next" in check.read_texts() and "new" not in check.read_texts()
+
+
+@pytest.mark.parametrize("lines", [["PathAnimation {", "target: box", "running: true", "duration: 1", "path: Path { PathLine { relativeX: 45 } } }"],
+                                   ["Item { id: other }", "states: State {", "when: true", "ParentChange {", "target: box", "parent: other", "x: 50 } }"]])
+def test_an_item_that_qt_moved_stays_there(app, lines):
+    write_app(app, "\n".join(["Item {", "Rectangle {", "id: box", "x: 5", "width: 9", "height: 9 }", *lines, "}"]), {})
+    with open_hidden(app.folder) as check:
+        check.wait_until(lambda: check.evaluate("box.x") == 50, "the move")
+        assert save(check, app, "main.qml", "x: 5\n", "x: 6\n").startswith("opened again: ")
+
+
+def test_a_state_of_one_item_keeps_hot_updates_of_the_others(app):
+    write_app(app, "Item { Text { id: title; text: 'a' } Text { id: label; text: 'old' }\nstates: State { PropertyChanges { target: title; text: 'b' } } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+
+
+@pytest.mark.parametrize("line", ["var platform = Qt; platform.include('parts.inc')", "Qt['include']('parts.inc')", "(Qt).include('parts.inc')"])
+def test_a_script_that_loads_another_one_in_its_own_way_can_give_a_binding(app, line):
+    write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.follow(root) }", {
+        "logic.js": line, "parts.inc": "function follow(page) { return Qt.binding(function() { return page.word }) }"})
+    app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
 
 
 @pytest.mark.skipif("qt.version == 5", reason="Qt 6 has this syntax")

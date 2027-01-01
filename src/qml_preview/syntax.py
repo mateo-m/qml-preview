@@ -146,9 +146,11 @@ class Document:
         for at, word in enumerate(words):
             if word in ("import", "from") and at + 1 < len(words) and self.tokens[at + 1].kind == "text":
                 found.append((words[at + 1][1:-1], not self.root))
-            elif word == "include" and words[max(0, at - 2):at] in (["Qt", "."], ["Qt", "?."]):
-                # `Qt.include(name)` does not tell the file.
+            elif word == "include" and words[at - 1] in (".", "?.") and (words[at - 2] == "Qt" or words[at + 1:at + 2] == ["("]):
+                # Another name can stand for `Qt`. `Qt.include(name)` does not tell the file.
                 found.append((words[at + 2][1:-1] if words[at + 3:at + 4] in ([")"], [","]) and self.tokens[at + 2].kind == "text" else "", True))
+            elif word[1:-1] == "include" and at > 1 and words[at - 1] == "[" and self.tokens[at - 2].ends_expression:
+                found.append(("", True))
         return found
 
     def find_tokens(self, start, end):

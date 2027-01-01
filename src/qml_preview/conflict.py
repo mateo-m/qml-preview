@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 
-from .trace import HOLDS_COMPONENT, is_unit, list_around, list_regions, read_type
+from .trace import HOLDS_COMPONENT, is_unit, list_around, list_regions, read_type, takes_component
 
 
 class Cold(Exception):
@@ -23,6 +23,10 @@ LOOKS = set("""
     rotation scale selectedTextColor selectionColor smooth style styleColor topLeftRadius topRightRadius transformOrigin z
 """.split())
 FONT = {"bold", "capitalization", "family", "italic", "letterSpacing", "pixelSize", "pointSize", "strikeout", "styleName", "underline", "weight", "wordSpacing"}
+# The names before a point in Qt that stand for no object of their own: `border.width`.
+GROUPS = {"anchors", "border", "down", "drag", "easing", "font", "icon", "layer", "origin", "section", "sourceSize", "up"}
+# These set values that they do not name.
+MOVERS = {"ParentChange": ["x", "y", "width", "height", "scale", "rotation"], "PathAnimation": ["x", "y", "rotation"]}
 PICTURE_TYPES = {"AnimatedImage", "BorderImage", "Image"}
 # Which anchors, together, set a value.
 OWNERS = {
@@ -60,14 +64,25 @@ def list_text(node, *names):
             yield from re.split(r"\s*,\s*", value.text[1:-1].strip()) if value.is_literal and "\\" not in value.text else [""]
 
 
+def find_scope(node):
+    """The object around it that has the ids of its code. A state, a binding or an animation is a component of its own only in a place for one."""
+    return next(part for part in list_around(node) if is_unit(part) and not (
+        part.role == "value" and read_type(part.parent) not in HOLDS_COMPONENT and re.fullmatch(r"State|Transition|Binding|\w*(Changes?|Action|Animation|Animator)", read_type(part))))
+
+
 def find_object(doc, node, name):
-    """The object that the code of `node` finds by an id, or None for one that we do not know, such as an id of another file."""
-    around, found = {*list_around(node)}, {}
-    for other in (other for other in doc.nodes if other.id == name):
-        closed = {part for part in list_around(other) if part.role == "component" or part.parent and read_type(part.parent) in HOLDS_COMPONENT}
-        if closed <= around:
-            found[len(closed)] = None if len(closed) in found else other
-    return found[max(found)] if found else None
+    """The object that the code of `node` finds by an id, or None for one that we do not know. Only an id of the same component is sure to come
+    before each property with its name."""
+    scope = find_scope(node)
+    return next((other for other in doc.nodes if other.id == name and find_scope(other) is scope), None)
+
+
+def list_tails(path, declared):
+    """What is left of a path after each object that can be in it: `text` of `contentItem.text`. `declared` has the names of the app."""
+    first, _, rest = path.partition(".")
+    while rest and (first in declared or first not in GROUPS and not first[:1].isupper()):
+        yield rest
+        first, _, rest = rest.partition(".")
 
 
 def find_target(doc, node):
@@ -80,6 +95,9 @@ def find_setters(doc, list_bases):
         # `component Fallback: Binding {}`. The app can also have another type with the name of one of Qt, in a folder that this file does not use.
         kinds = {read_type(part) for part in (node, *list_bases(node))}
         setters = kinds & {"PropertyChanges", "AnchorChanges", "Binding"}
+        for kind in kinds & MOVERS.keys():
+            for path in MOVERS[kind]:
+                yield find_target(doc, node), path
         if setters and not node.on:
             target = find_target(doc, node)
             paths = [*list_text(node, "property")] if "Binding" in setters else []
@@ -121,15 +139,17 @@ class Files:
                     name for name, component in node.parent.components.items() if component is node}
                 for name in self.names[node]:
                     self.roots[name].append(node)
-        self.setters = [setter for doc in docs.values() for setter in find_setters(doc, self.list_bases)]
+        nodes, self.setters = [node for doc in docs.values() for node in doc.nodes], []
+        # An object in a type that takes a component has ids of its own, and nothing in this file tells so.
+        is_unclear = any(takes_component(node) for node in nodes)
+        declared = {name for node in nodes for name in node.declared}
+        for doc in docs.values():
+            for target, path in find_setters(doc, self.list_bases):
+                self.setters += [(None if is_unclear else target, path), *((None, rest) for rest in list_tails(path, declared))]
+        # `Banner { contentItem.text: "x" }`
+        self.setters += [(None, rest) for node in nodes for name in node.values for rest in list_tails(name, declared)]
         # In `property alias title: page.heading.text`, any object can be the `heading`. These have the name after each such value.
-        declared = {name for doc in docs.values() for node in doc.nodes for name in node.declared}
-        self.deep_aliases = []
-        for owner, alias in ((node, name) for doc in docs.values() for node in doc.nodes for name in node.aliases):
-            first, _, rest = read_alias(owner, alias)[1].partition(".")
-            while rest and first in declared:
-                self.deep_aliases.append((owner, alias, rest))
-                first, _, rest = rest.partition(".")
+        self.deep_aliases = [(node, name, rest) for node in nodes for name in node.aliases for rest in list_tails(read_alias(node, name)[1], declared)]
         if "" in self.keys:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}

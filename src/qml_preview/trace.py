@@ -52,6 +52,14 @@ LINE_ENDS = {"break", "continue", "false", "null", "return", "this", "true"}
 CONSTANT = {"Array", "Date", "Infinity", "JSON", "Math", "NaN", "Number", "Object", "Promise", "Qt", "String", "Symbol"}
 
 
+def read_escapes(text):
+    """A text with its letters in place of `\\x62`, `\\u0062`, `\\u{62}` and `\\i`."""
+    def read(found):
+        code = found[1] or found[2] or found[3]
+        return chr(int(code, 16)) if code else " " if found[4] in "bfnrtv\n" else found[4]
+    return re.sub(r"\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{0*([\da-fA-F]{1,4})\}|(.))", read, text, flags=re.DOTALL)
+
+
 def is_handler(name):
     return re.fullmatch(r"(?:.*\.)?on_*[A-Z]\w*", name) is not None
 
@@ -346,7 +354,7 @@ class Reader:
             if name == "=" and (self.is_member(at - 1) or self.text(at - 1) == "]"):
                 region.sets.add(self.text(at - 1 if self.is_member(at - 1) else at - 2).strip("\"'"))
             return
-        if token.kind == "text" and re.search(r"\bbinding\b", name):
+        if token.kind == "text" and re.search(r"\bbinding\b", read_escapes(name)):
             # `Qt["binding"]`, and `Qt.createQmlObject("...")`
             region.bound.add(("", ""))
         if token.kind == "text" and before == "[":
