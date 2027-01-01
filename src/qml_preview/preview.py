@@ -70,6 +70,8 @@ class Preview(QtCore.QObject):
         self.problem, self.files, self.opened_keeper, self.state = None, {}, b"", ""
         # What each version did: "hot update", "opened", or "opened again: " with the reason.
         self.updates = []
+        # What the last hot update tells about code that used an old value.
+        self.hints = []
         self.live = Live(config, self)
         self.live.started.connect(self.show_update)
         self.live.prepared.connect(self.take)
@@ -119,7 +121,7 @@ class Preview(QtCore.QObject):
         """Open the version that the live thread prepared, or show its problem."""
         if not self.is_open():
             return
-        start = perf_counter()
+        start, self.hints = perf_counter(), []
         try:
             if isinstance(prepared, Broken):
                 raise prepared
@@ -158,7 +160,9 @@ class Preview(QtCore.QObject):
             self.check([path.relative_to(self.folder).as_posix() for path in before if path.is_file()])
             update = self.hot.plan(before, bool(self.config.keeper))
             self.hot.write(update)
-            return self.apply(update.job)
+            done = json.loads(self.apply(update.job))
+            self.hints = [self.hot.describe(hint) for hint in done["hints"]]
+            return done["reason"]
         except (Cold, RuntimeError) as reason:
             return str(reason)
 
@@ -168,6 +172,8 @@ class Preview(QtCore.QObject):
     def tell(self, start, done):
         self.updates.append(done)
         print(f"{strftime('%H:%M:%S')} {done} ({(perf_counter() - start) * 1000:.0f} ms)", flush=True)
+        for hint in self.hints:
+            print(f"         {hint}", flush=True)
 
     def ask(self, name, *values):
         """Call a function of `runtime.js`."""

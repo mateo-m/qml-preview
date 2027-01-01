@@ -2,7 +2,8 @@
 
 A binding runs again when a value that it reads changes. Other code does not: what `Component.onCompleted` did with an old
 value stays. The preview adds calls to such code: `enter` tells that it runs and which names it has, and `see` and `write`
-tell which value of an object it reads or sets. `runtime.js` keeps that, and refuses an update that touches one of them.
+tell which value of an object it reads or sets. `runtime.js` keeps that. It refuses an update of a value that such code set,
+and tells when one changes that such code read.
 """
 import json
 import re
@@ -89,9 +90,8 @@ class Region:
     # The names that it declares, and those in the objects that it makes: `{ width: 5 }`.
     locals: set = field(default_factory=set)
     keys: set = field(default_factory=set)
-    # Whether it does more than to give a value, and whether it has something that the names do not tell.
+    # Whether it does more than to give a value.
     has_effect: bool = False
-    is_unclear: bool = False
 
     @property
     def uses(self):
@@ -232,8 +232,6 @@ class Reader:
         if token.kind == "sign":
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
-            elif name == "=" and before == "}":
-                region.is_unclear = True
             elif name == "[" and at and self.tokens[at - 1].ends_expression and self.text(at + 1) not in ("0", "]"):
                 # `item[name]`
                 if not self.is_own(at - 1) and self.find_base(at - 1) is not None:
@@ -243,7 +241,6 @@ class Reader:
             return
         region.words.add(name)
         if name in KEYWORDS:
-            region.is_unclear = region.is_unclear or name == "with"
             return
         is_member, is_call = before in (".", "?."), after == "("
         if not is_member and after == ":" and before in ("{", ","):
@@ -263,8 +260,6 @@ class Reader:
             return
         if is_call:
             region.calls.add(name)
-            if name == "eval":
-                region.is_unclear = True
             if name == "getContext" and self.text(at + 2)[1:-1] != "2d":
                 region.has_effect = True
             if name in LOOKUPS and (is_member or region.node):
@@ -397,12 +392,12 @@ class Traces:
 
     def list_calls(self, file, doc, names):
         """Our calls in the code of a file, as the arguments of `Text.wrap`."""
-        ours = "JSON.qmlPreview" if doc.root else f"{names.script}_()"
+        ours = RUNTIME if doc.root else f"{names.script}_()"
         for region in list_regions(doc):
             if region.kind == "script" and not self.runs_alone(region):
                 continue
             if region.can_repeat and not self.does_more(region):
-                yield from wrap_start(region, f"JSON.qmlPreview.enterPaint({names.id(region.node)})")
+                yield from wrap_start(region, f"{RUNTIME}.enterPaint({names.id(region.node)})")
                 continue
             is_tracked = self.is_tracked(region)
             for start, end, name, is_lookup in region.looks:
@@ -412,11 +407,10 @@ class Traces:
                     name = "*"
                 if is_tracked or is_lookup:
                     call = "write" if name[0] == "=" else "see"
-                    yield start, end, f"{ours}.{call}(", f", {json.dumps(name.lstrip('='))})"
+                    yield start, end, f"{ours}.{call}(", f", {json.dumps(name.lstrip('='))}, {json.dumps(names.trace(region.node, region.name))})"
             uses = self.write_uses(doc, region, names, is_tracked)
             if is_tracked or uses:
-                is_unclear = is_tracked and (region.is_unclear or not region.node and self.reads_user(doc, region))
-                words = f"{ours}." + names.enter(region, self.runs_alone(region), is_unclear, uses)
+                words = f"{ours}." + names.enter(region, uses)
                 yield from wrap_start(region, words) if region.kind != "script" else [(region.end, None, f"\n{words};")]
 
     def write_uses(self, doc, region, names, is_tracked):
@@ -445,9 +439,10 @@ class Traces:
     def reads_late(self, region):
         return bool(region.calls & LOOKUPS)
 
-    def reads_user(self, doc, region):
-        """Whether a script can use the names of the file that imports it."""
-        return bool(region.uses & self.lent[doc])
+
+# What `runtime.js` shares, in a QML file. Qt 6.12 hides `JSON` and the other global names from a handler that runs while the first row of a view
+# is made, but not the imports of the file.
+RUNTIME = "QmlPreviewRuntime.shared"
 
 
 def wrap_start(region, words):

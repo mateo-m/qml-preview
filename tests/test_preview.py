@@ -33,6 +33,39 @@ def test_a_save_reloads_the_app_and_keeps_the_place(app):
         assert check.window.geometry() == place
 
 
+def test_an_alias_of_a_property_that_is_gone(app):
+    app.write("app/Look.qml", "import QtQuick 2.15\nItem {\n    property int turn: 1\n}\n")
+    app.write("app/Panel.qml", "import QtQuick 2.15\nItem {\n    property alias turn: look.turn\n    Look { id: look }\n}\n")
+    app.write("app/main.qml", 'import QtQuick 2.15\nItem {\n    Panel { id: panel }\n    Text { text: "Turn " + panel.turn }\n}\n')
+    with open_hidden(app.folder) as check:
+        app.change("app/Look.qml", "property int turn: 1", "")
+        assert "alias" in wait_for_card(check)["message"]
+        app.change("app/Look.qml", "Item {", "Item {\n    property int turn: 2")
+        check.wait_for_text("Turn 2")
+
+
+def test_a_handler_that_runs_while_the_first_row_is_made(app):
+    app.write("app/Entry.qml", """import QtQuick 2.15
+Item {
+    property string done
+    function grow() { done += "+" }
+    onHeightChanged: grow()
+    Component.onCompleted: grow()
+    Text { text: index + parent.done }
+}
+""")
+    app.write("app/main.qml", "import QtQuick 2.15\nListView { width: 50; height: 100; model: 2; delegate: Entry { width: 50; height: 20 } }\n")
+    messages = []
+    before = QtCore.qInstallMessageHandler(lambda kind, context, text: messages.append(text))
+    try:
+        with open_hidden(app.folder) as check:
+            check.wait_for_text("0++")
+            check.wait_for_text("1++")
+    finally:
+        QtCore.qInstallMessageHandler(before)
+    assert not [text for text in messages if "Error" in text or "deprecated" in text]
+
+
 def test_an_app_with_its_own_window(app):
     app.write("app/main.qml", """import QtQuick 2.15
 import QtQuick.Window 2.15

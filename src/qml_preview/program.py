@@ -13,7 +13,7 @@ from threading import Thread
 from . import qt
 from .build import NO_CONSOLE
 from .debugger import Debugger
-from .hot import IMPORT_PLACE, SCRIPTS, Cold
+from .hot import SCRIPTS, Cold
 from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, Signal, wait
@@ -22,7 +22,6 @@ from .window import Cover, create_window, read_texts
 HERE = Path(__file__).parent
 # Our own files, as the program sees them.
 OURS = ":/qml-preview/"
-IMPORT = f'import "qrc{OURS}runtime.js" as QmlPreviewRuntime;'
 # `file:///C:/app/main.qml:12:5: Expected token`, with or without the column. An error of the whole file has no line.
 ERRORS = (re.compile(r"((?:file|qrc):\S.*?):(\d+)(?::(\d+))?:? (.+)"), re.compile(r"((?:file|qrc):\S.*?\.\w+)()(): (.+)"))
 # A program without the QML debugger says nothing about that, and one that waits for something else does not tell for what.
@@ -225,7 +224,7 @@ class ProgramPreview(Preview):
             if found is None and COPY.search(name):
                 # The `qmldir` does not name the copy.
                 return SINGLETON.sub(b"", (self.folder / COPY.sub("", name)).read_bytes())
-            return found.replace(IMPORT_PLACE.encode(), IMPORT.encode(), 1) if name.endswith(".qml") and found else found
+            return found
         # After "none" for a folder, the program never asks for a file below it.
         if any(folder.source.is_relative_to(path) for folder in self.config.folders):
             return read_file(Path(path))

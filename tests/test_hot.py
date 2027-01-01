@@ -278,15 +278,11 @@ def write_app(app, body, files):
     ("Item { property int a: 1; Text { text: 'old' } onAChanged: if (a) a = 2; Component.onCompleted: a = 3; z: 1 }", [("old", "new")],
      "children[0].text + a", "new2", HOT, {}),
     ("Item { property int a: 1; Text { text: 'old' } Component.onCompleted: if (a) a = 3; z: 1 }", [("old", "new")], "children[0].text + a", "new3", HOT, {}),
-    # What code at the start read, also through a handler, a function and a component that comes late.
-    ("Item { property int a: 1; property int b; Component.onCompleted: { b = a } }", [("a: 1", "a: 2")], "[a, b].join()", "2,2", "code that ran used a", {}),
+    # Code that ran at the start, also through a handler and a function, and a value that it set.
     ("Item { property int a; property int b; onAChanged: b = a * 2; Component.onCompleted: a = 4 }", [("* 2", "* 3")], "b", 12, "onAChanged ran already", {}),
     ("Item { property int b; function add() { b++ } signal hit(); onHit: add(); Component.onCompleted: { hit() } }", [("b++", "b += 5")],
      "b", 5, "add ran already", {}),
-    ("Item { Item { property int seen; width: 10; onWidthChanged: seen++ } }", [("width: 10", "width: 20")], "children[0].seen", 0, "onWidthChanged ran because", {}),
-    ("Item { Loader { sourceComponent: Component { Item { property int a: 1; property int b; Component.onCompleted: b = a } } } }", [("a: 1", "a: 2")],
-     "[children[0].item.a, children[0].item.b].join()", "2,2", "code that ran used a", {}),
-    ("Item { width: 20; Component.onCompleted: { width += 5 } }", [("width: 20", "width: 30")], "width", 35, "code that ran used width, which can change", {}),
+    ("Item { width: 20; Component.onCompleted: { width += 5 } }", [("width: 20", "width: 30")], "width", 35, "code that ran set width", {}),
     # Ids of new and replaced objects.
     ("Item { Item { id: one; width: 100 } Text { text: 'hello' } }", [("one; width", "one; property int q: 3; width"), ("'hello'", "String(one.width)")],
      "children[1].text", "100", HOT, {}),
@@ -304,9 +300,10 @@ def write_app(app, body, files):
                  marks=pytest.mark.skipif("not config.getoption('--qt') == 6", reason="Qt 6 brought this `Binding`")),
     ("Item { id: page; width: 20; state: 'big'; states: State { name: 'big'; PropertyChanges { target: page; width: 50 } } }", [("width: 20", "width: 30")],
      "width", 50, "width at main.qml:2 also changes", {}),
+    # A binding that loses its value because of another one.
+    ("Item { id: page; property var all: ({ a: 'Arial' }); property string key: 'a'; Text { font.family: page.all[page.key]; text: 'x' } }", [("key: 'a'", "key: 'b'")],
+     "key", "b", "a value cannot change", {}),
     # A property with the name of a function.
-    ("Item { id: page; property int c: 1; property int b; Component.onCompleted: b = page.c; Item { function c() { return 5 } } }", [("c: 1", "c: 2")],
-     "b", 2, "code that ran used c", {}),
     ("Item { function size() { width += 5 } Text { property var area: Qt.size(width, 1); text: 'old' } }", [("old", "new")], "children[0].text", "new", HOT, {}),
     # A picture that a `Canvas` paints again.
     ("Item { Canvas { width: 9; height: 9; onPaint: { var c = getContext('2d'); c.reset(); c.fillRect(0, 0, 4, 4) } } }", [("'2d'", "'2dx'")],
@@ -315,21 +312,13 @@ def write_app(app, body, files):
     ("Item { Repeater { model: 2; Text { text: index } } Repeater { model: 2; Text { text: 'r' + index } } }",
      [("Repeater { model: 2; Text { text: 'r'", "Text { text: 'new' } Repeater { model: 2; Text { text: 'r'")], "[].slice.call(children, 0, 7).map(item => item.text || '-').join()",
      "0,1,-,new,r0,r1,-", HOT, {}),
+    ("Item { Box { Text { text: 'user' } } }", [("Text { text: 'own' }", "Text { text: 'own' } Text { text: 'new' }")],
+     "[].map.call(children[0].children, item => item.text).join()", "own,new,user", HOT, {"Box.qml": "import QtQuick 2.15\nItem { Text { text: 'own' } }"}),
+    ("Item { Box { Text { text: 'user' } } }", [("Item { }", "Item { Text { text: 'new' } }")],
+     "[].map.call(children[0].children, item => item.text).join()", "new,user", "its place between other items is not known", {"Box.qml": "import QtQuick 2.15\nItem { }"}),
     ("Item { Item {} }", [("Item {}", "Item {} Timer {}")], "resources.length", 1, "only an item can come", {}),
     ("Item { Row { Item { width: 5; height: 5 } Item { width: 9; height: 9 } Item { width: 7; height: 7 } } }", [("width: 9", "width: 0")],
      "children[0].children[1].x", 0, "a row left out an item", {}),
-    # Startup code read a value that depends on something else by now.
-    ("Item { id: page; property int a: 1; property int k: 1; property int b: k == 1 ? a : 1; property int got; Component.onCompleted: { got = b; k = 2 } }",
-     [("a: 1", "a: 3")], "got", 3, "code that ran used b, which can change", {}),
-    ("Item { id: page; property int a: 1; property string key: 'a'; property int k: 1; property int b: k == 1 ? page[key] : 7; property int got; "
-     "Component.onCompleted: { got = b; k = 2 } }", [("a: 1", "a: 3")], "got", 3, "code that ran used a", {}),
-    ("Item { id: page; property string a: 'abc'; property int k: 1; property int got; TextInput { id: edit; text: page.k == 1 ? page.a : 'x' } "
-     "Component.onCompleted: { got = edit.length; k = 2 } }", [("'abc'", "'abcd'")], "got", 4, "code that ran used length, which can change", {}),
-    ("Item { id: page; property int a: 2; property int k: 1; property bool got; Item { visible: page.k == 1 ? page.a == 1 : true; "
-     "Item { id: inner; visible: true } } Component.onCompleted: { got = inner.visible; k = 2 } }", [("a: 2", "a: 1")], "got", True,
-     "code that ran used visible, which can change", {}),
-    ("Item { id: page; property int a: 2; property int k: 1; property int got; Repeater { id: rows; model: page.k == 1 ? page.a : 5; Item {} } "
-     "Component.onCompleted: { got = rows.count; k = 2 } }", [("a: 2", "a: 3")], "got", 3, "code that ran used", {}),
     # An id of the entry, which `evaluate` sees, for an object that must be made again.
     ("Item { property int a: 1; Text { id: label; text: if (a) 'old'; else 'last' } }", [("old", "new")], "label.text", "new",
      "main.qml has a new object for the id label", {}),
@@ -347,6 +336,52 @@ def test_a_hot_result_is_the_one_of_a_new_start(app, body, edits, words, value, 
         assert check.evaluate(words) == value
     with open_hidden(app.folder) as check:
         assert check.evaluate(words) == value
+
+
+# What startup code made from an old value is state, as if a person had made it. The hints tell about it, and the value of `words` shows it.
+@pytest.mark.parametrize(("body", "edit", "words", "value", "hints"), [
+    ("Item { property int a: 1; property int b; Component.onCompleted: { b = a } }", ("a: 1", "a: 2"), "[a, b].join()", "2,1",
+     ["Component.onCompleted of main.qml:2 used the old a"]),
+    ("Item { id: page; property int a: 1; property int b; function copy() { b = page.a } Component.onCompleted: copy() }", ("a: 1", "a: 2"),
+     "[a, b].join()", "2,1", ["copy of main.qml:2 used the old a"]),
+    ("Item { Loader { sourceComponent: Component { Item { property int a: 1; property int b; Component.onCompleted: b = a } } } }", ("a: 1", "a: 2"),
+     "[children[0].item.a, children[0].item.b].join()", "2,1", ["Component.onCompleted of main.qml:2 used the old a"]),
+    ("Item { id: page; property int a: 1; property string key: 'a'; property int b; Component.onCompleted: b = page[key] }", ("a: 1", "a: 3"), "b", 1,
+     ["Component.onCompleted of main.qml:2 used the old a"]),
+    ("Item { property int b; Row { Item { width: 5; height: 5 } Item { id: last; width: 5; height: 5 } } Component.onCompleted: b = last.x }",
+     ("Item { width: 5", "Item { width: 9"), "b", 5, ["Component.onCompleted of main.qml:2 used the old x"]),
+    # A value that the edit does not change, and code that runs again with the new one.
+    ("Item { property int a: 1; property int b; z: 1; Component.onCompleted: b = a }", ("z: 1", "z: 2"), "[z, b].join()", "2,1", []),
+    ("Item { property int a: 1; property int b; onAChanged: b = a; Component.onCompleted: a = 4; Item { id: inner; width: 10; onWidthChanged: b = width } }",
+     ("width: 10", "width: 20"), "b", 20, []),
+    # The preview stops a `Behavior` while an update runs.
+    ("Item { id: page; property real shade: 1; property bool b; z: 1; opacity: shade; Component.onCompleted: shade = 0.5; "
+     "Behavior on opacity { onTargetValueChanged: page.b = enabled; NumberAnimation { duration: 1 } } }", ("z: 1", "z: 2"), "[z, b].join()", "2,true", []),
+])
+def test_a_value_that_startup_code_read_changes_hot_with_a_hint(app, body, edit, words, value, hints):
+    write_app(app, body, {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", *edit) == HOT
+        assert check.evaluate(words) == value
+        assert check.preview.hints == hints
+
+
+def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app):
+    write_app(app, "Item { Loader { id: late; active: false; sourceComponent: Component { Item { property int a: 1; property int b; "
+                   "Item { Component.onCompleted: parent.b = parent.a } } } } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "a: 1", "a: 2") == HOT
+        check.evaluate("late.active = true")
+        check.wait_until(lambda: check.evaluate("!late.item || late.item.a === late.item.b"), "The page keeps the old value")
+
+
+def test_a_function_that_only_now_runs_on_its_own(app):
+    """The open file does not tell when it runs, thus a change of it opens the app again."""
+    write_app(app, "Item { property int b; signal hit(); function add() { b += 1 } onHit: { b = 7 } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "{ b = 7 }", "{ add() }") == HOT
+        check.evaluate("hit()")
+        assert save(check, app, "main.qml", "b += 1", "b += 2") == "opened again: add() can have run already"
 
 
 @pytest.mark.parametrize(("body", "old", "new", "before", "words", "value", "done"), [
@@ -445,7 +480,7 @@ def test_a_changed_font_replaces_the_old_one(hot):
 
 def mark(name, doc):
     version = Version({name: doc}, lambda _: {"a"})
-    return add_marks(doc, name, 0, version.traces, version.files) if doc.root else add_script_marks(doc, name, 0, version.traces)
+    return add_marks(doc, name, 0, version.traces) if doc.root else add_script_marks(doc, name, 0, version.traces)
 
 
 @pytest.mark.parametrize("text", [
@@ -456,7 +491,7 @@ def mark(name, doc):
 def test_our_additions_do_not_move_a_line(text):
     marked = mark("a.qml", read_first("a.qml", text))
     assert marked.count("\n") == text.count("\n")
-    assert "qmlPreview" in marked
+    assert "QmlPreviewRuntime" in marked
 
 
 def test_a_file_that_ends_anywhere_is_refused_or_read():

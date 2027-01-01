@@ -1,7 +1,6 @@
 """Find what else can set a value: Qt itself, the users of a component, a state, a binding or an animation."""
 import re
 from collections import defaultdict
-from functools import cached_property
 
 from .trace import CREATORS, is_unit, list_around, list_regions, read_type
 
@@ -18,24 +17,6 @@ SAFE = set("""
     spacing style styleColor text textFormat topLeftRadius topPadding topRightRadius transformOrigin verticalAlignment verticalPadding visible width
     wrapMode x y z
 """.split())
-# The size and the place of an item. A change of one of these can change the others.
-GEOMETRY = {"anchors", "baselineOffset", "childrenRect", "contentHeight", "contentWidth", "contentX", "contentY", "height", "implicitHeight",
-            "implicitWidth", "lineCount", "paintedHeight", "paintedWidth", "parent", "truncated", "width", "x", "y"}
-SHAPES = GEOMETRY | {"Layout", "bottomPadding", "elide", "fillMode", "font", "horizontalPadding", "leftPadding", "lineHeight", "lineHeightMode",
-                     "maximumLineCount", "padding", "rightPadding", "sourceSize", "spacing", "text", "textFormat", "topPadding", "verticalPadding",
-                     "visible", "wrapMode"}
-# What Qt itself changes with a size.
-SIZES = GEOMETRY | {"atXBeginning", "atXEnd", "atYBeginning", "atYEnd", "children", "containsMouse", "currentSection", "hovered", "length", "visibleArea",
-                    "visibleChildren"}
-# What Qt changes with one of these it also changes in the items inside.
-INHERITED = {"activeFocus", "enabled", "visible"}
-# What changes with the file of a picture.
-LOADED = {"implicitHeight", "implicitWidth", "progress", "status"}
-# A change of one of these changes no other value of Qt.
-PAINT = {"antialiasing", "border", "color", "opacity", "radius", "rotation", "scale", "smooth", "style", "styleColor", "z"}
-# Qt changes these on its own, and an app often declares a property with such a name.
-DERIVED = SIZES | INHERITED | LOADED | {"containsPress", "count", "currentIndex", "currentItem", "currentText", "displayText", "down", "duration", "index", "item",
-                                        "position", "pressed", "running", "state", "value", "visualPosition", "window"}
 PICTURE_TYPES = {"AnimatedImage", "BorderImage", "Image"}
 # Which anchors, together, set a value.
 OWNERS = {
@@ -110,29 +91,6 @@ class Files:
                     name for name, component in node.parent.components.items() if component is node}
                 for name in self.names[node]:
                     self.roots[name].append(node)
-
-    @cached_property
-    def targets(self):
-        """The objects with the names of what states, bindings, animations and aliases set there. For one that we do not know, the object is None."""
-        found = {(target, path.partition(".")[0]) for target, path in self.setters}
-        for doc in self.docs.values():
-            for node in doc.nodes:
-                for alias, header in node.declared.items():
-                    if "alias" in header:
-                        target, path = read_alias(node, alias)
-                        found.add((doc.ids.get(target), path.partition(".")[0]))
-        return found
-
-    def is_target(self, node, name):
-        return bool(self.targets & {(node, name), (node, ""), (None, name), (None, "")})
-
-    def list_targets(self, region, doc):
-        """The names of the values that a binding sets, apart from its own. "" is any name."""
-        if region.name == "state":
-            return {path.partition(".")[0] for _, path in self.setters}
-        if region.node and re.search("Anim|Action$|Binding$|State$", read_type(region.node)):
-            return {path.partition(".")[0] for _, path in find_setters(doc)}
-        return set()
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""

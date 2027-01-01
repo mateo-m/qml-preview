@@ -117,8 +117,8 @@ function makeCodes(file, names, version, run) {
 	return codes;
 }
 
-// `root` is the top object of a component or of an object in it that can come and go. `watched` has values that do more than to show something.
-function open(root, name, uids, watched) {
+// `root` is the top object of a component or of an object in it that can come and go.
+function open(root, name, uids) {
 	var unit = root[name];
 
 	unit.root = root;
@@ -126,7 +126,6 @@ function open(root, name, uids, watched) {
 	unit.uids = uids;
 	unit.parts = {};
 	units[unit.file] = findLive(unit.file).concat(unit);
-	watched.forEach(function (pair) { note(pair[0], pair[1]); });
 	catchUp(unit);
 }
 
@@ -149,20 +148,20 @@ function catchUp(owner) {
 
 	if (!next.length) return;
 
-	var reason = change(null, [owner], next);
+	var done = change(null, [owner], next);
+	var hint = done.hints[0];
 
-	// The preview reads this, and opens the app again.
-	if (reason) throw Error("qml-preview: " + reason);
+	// The preview reads this, and opens the app again. A page that opens now has no state to keep, thus its code must see the new values.
+	if (done.reason || hint) throw Error("qml-preview: " + (done.reason || readTrace(hint.trace) + " used " + hint.name + " too early"));
 }
 
-// What the code that runs on its own used: each object, with its properties, and whether the code read them or only set them.
+// What the code that runs on its own used: each object, with its properties. Each of these has the names of the code that read it, and whether code set it.
 var used = new Map();
 var pruneAt = 1000;
 // The code that ran, with the oldest version of it.
 var ran = {};
-var isUnclear = "";
 var canvases = [];
-// The code that runs while an update changes values.
+// The names of the code that runs while an update changes values.
 var late = null;
 
 function list(items) {
@@ -175,7 +174,7 @@ function isObject(value) {
 }
 
 // `property` starts with a "=" for a value that the code only sets.
-function note(object, property) {
+function note(object, property, trace) {
 	if (!isObject(object) || property === "~" && isItem(object)) return;
 	if (property === "~") property = "*";
 	if (!used.has(object)) {
@@ -188,8 +187,12 @@ function note(object, property) {
 
 	var values = used.get(object);
 
-	if (property[0] !== "=") values[property] = true;
-	else if (!(property.slice(1) in values)) values[property.slice(1)] = false;
+	var name = property.replace("=", "");
+	var value = values[name] || (values[name] = { readers: {}, isSet: false });
+
+	if (property[0] === "=") value.isSet = true;
+	else value.readers[trace] = true;
+	if (late) late[trace] = true;
 }
 
 function prune() {
@@ -247,24 +250,23 @@ function isSame(a, b) {
 }
 
 // Reads values without a binding around it that hears them.
-var reader = still && Qt.createQmlObject("import QtQml 2.15; QtObject { signal run(var job); onRun: job() }", still);
+var reader = still && Qt.createQmlObject("import QtQml 2.15; QtObject { signal run(var job); onRun: function (job) { job() } }", still);
 
 function aside(job) {
 	reader.run(job);
 }
 
 // `uses` has pairs of an object and the names that the code uses of it. A list of objects is for a name alone: the first one that has it.
-function enter(name, version, isOwn, unclear, uses) {
+function enter(name, version, uses) {
 	if (!(name in ran) || version < ran[name]) ran[name] = version;
-	if (unclear) isUnclear = isUnclear || name;
-	if (isOwn && late) late.push(name);
+	if (late) late[name] = true;
 	if (uses.length) aside(function () {
 		for (var at = 0; at < uses.length; at += 2) {
 			uses[at + 1].split(" ").forEach(function (property) {
 				var word = property.replace("=", "");
 				var object = Array.isArray(uses[at]) ? uses[at].filter(function (item) { return item && (/\W/.test(word) || word in item); })[0] : uses[at];
 
-				if (object) note(object, property);
+				if (object) note(object, property, name);
 			});
 		}
 	});
@@ -274,14 +276,14 @@ function enterPaint(canvas) {
 	if (canvases.indexOf(canvas) < 0) canvases.push(canvas);
 }
 
-function see(object, property) {
-	if (isObject(object)) aside(function () { note(object, property); });
+function see(object, property, trace) {
+	if (isObject(object)) aside(function () { note(object, property, trace); });
 
 	return object;
 }
 
-function write(object, property) {
-	if (isObject(object)) aside(function () { note(object, "=" + property); });
+function write(object, property, trace) {
+	if (isObject(object)) aside(function () { note(object, "=" + property, trace); });
 
 	return object;
 }
@@ -303,15 +305,19 @@ function read(unit, job, object) {
 	return unit.run("(function (_qo) { with (_qo) { return (" + job.code + "\n); } })")(object);
 }
 
-function refuseRun(owner, job) {
-	if (job.trace in ran && ran[job.trace] <= owner.version) throw Error(job.trace.split("@")[0] + " ran already");
+function readTrace(trace) {
+	return trace.split("@")[0];
 }
 
-function refuseUsed(object, path) {
-	var values = used.get(object);
-	var name = path.split(".")[0];
+function refuseRun(owner, job) {
+	if (job.trace in ran && ran[job.trace] <= owner.version) throw Error(readTrace(job.trace) + " ran already");
+}
 
-	if (values && (name in values || "*" in values)) throw Error("code that ran used " + name);
+function refuseSet(object, path) {
+	var name = path.split(".")[0];
+	var value = (used.get(object) || {})[name];
+
+	if (value && value.isSet) throw Error("code that ran set " + name);
 }
 
 // The root object of the app.
@@ -354,8 +360,8 @@ var jobs = {
 		var holder = last ? unit.run("(function (_qo) { with (_qo) { return " + job.path.slice(0, last - 1) + "; } })")(object) : object;
 		var name = job.path.slice(last);
 
-		refuseUsed(object, job.path);
-		if (last && isObject(holder)) refuseUsed(holder, name);
+		refuseSet(object, job.path);
+		if (last && isObject(holder)) refuseSet(holder, name);
 		if (hasOwner(object, job.path)) throw Error("what is around it can set its " + job.path);
 		if (name === "text" && "cursorPosition" in object && !object.readOnly) throw Error("a person can change the text of an input");
 
@@ -417,7 +423,11 @@ var jobs = {
 			var isPage = "contentX" in parent || "contentData" in parent || "visibility" in parent;
 			var place = job.name ? parent : next ? next.parent : isPage ? parent.contentItem : parent;
 			var others = isItem(place) ? list(place.children) : [];
-			var fresh = unit.run("(function (_qt, _qp) { return Qt.createQmlObject(_qt, _qp, Qt.resolvedUrl(" + JSON.stringify(job.file) + ")); })")(job.text, place);
+
+			// Other files and code can put their items after those of this file.
+			if (!job.name && !next && others.length) next = findNext(job.after.map(function (place) { return find(unit, place); }), others);
+
+			var fresh = unit.run("(function (_qt, _qp) { return Qt.createQmlObject(_qt, _qp, Qt.resolvedUrl(" + JSON.stringify(job.file) + ")); })")("import \"" + Qt.resolvedUrl("runtime.js") + "\" as QmlPreviewRuntime; " + job.text, place);
 
 			if (job.name) {
 				var x = parent.contentX;
@@ -494,6 +504,14 @@ function holdsWork(item) {
 		|| Array.prototype.some.call(item.resources, function (part) { return part.running === true; }) || Array.prototype.some.call(item.children, holdsWork);
 }
 
+function findNext(earlier, others) {
+	var last = earlier.filter(function (object) { return others.indexOf(object) >= 0; }).pop();
+
+	if (!last) throw Error("its place between other items is not known");
+
+	return others[others.indexOf(last) + 1];
+}
+
 // Only C++ can change the order of the children. A `Repeater` does it for the items of its model.
 function moveBefore(items, next) {
 	var all = list(next.parent.children);
@@ -523,7 +541,7 @@ function remove(unit, uid, object) {
 	container.destroy();
 }
 
-// Gives the reason why the app must open again, or an empty text.
+// Gives the reason why the app must open again, or an empty text, and hints: the code that used an old value, and the name of that value.
 function update(page, next) {
 	var owners = [];
 
@@ -533,21 +551,21 @@ function update(page, next) {
 		owners = owners.concat(units[file], scripts[file] || []);
 	});
 
-	return change(page, owners, [next]);
+	// Each way to reach this code has its own objects, and the same texts.
+	return JSON.stringify(change(page, owners, [next]));
 }
 
 // Without a page, one object came late.
 function change(page, owners, all) {
 	var outer = late;
-	var hasShapes = all.some(function (update) { return update.shapes.length; });
+	var hints = [];
 
 	try {
-		if (isUnclear) throw Error("the preview cannot see what " + isUnclear.split("@")[0] + " used");
-		late = [];
+		late = outer || {};
 		root = page || root;
 
-		var before = holdUsed(all);
-		var out = page && hasShapes ? listOut(page) : [];
+		var before = holdUsed();
+		var out = page ? listOut(page) : [];
 		var work = [];
 
 		still.count = 1;
@@ -567,63 +585,64 @@ function change(page, owners, all) {
 		changed.splice(0).forEach(function (word) { counts[word].count++; });
 		if (page) {
 			all.forEach(function (update) { if (update.pictures.length) readPictures(page, update.pictures); });
-			if (hasShapes) {
-				settle(page, all[0].shapes);
-				if (listOut(page).some(function (item) { return out.indexOf(item) < 0 && (item.x || item.y); })) throw Error("a row left out an item, which keeps its place");
-			}
+			settle(page);
+			if (listOut(page).some(function (item) { return out.indexOf(item) < 0 && (item.x || item.y); })) throw Error("a row left out an item, which keeps its place");
 		}
-		if (late.length) throw Error(late[0].split("@")[0] + " ran because of the change");
-		before.forEach(function (entry) {
-			if (!isObject(entry.object) || !isSame(entry.value, hold(entry.object, entry.name))) throw Error("code that ran used " + entry.name + ", which changed");
-		});
+		// The old values are from a time with movement, and `enabled` of a `Behavior` depends on it.
+		still.count = outer ? 1 : 0;
+		hints = listHints(before);
 		canvases = canvases.filter(isObject);
 		canvases.forEach(function (canvas) { canvas.requestPaint(); });
 	} catch (error) {
-		return error.message || String(error);
+		return { reason: error.message || String(error), hints: [] };
 	} finally {
-		late = outer && outer.concat(late);
+		late = outer;
 		still.count = outer ? 1 : 0;
 	}
 
-	return "";
+	return { reason: "", hints: hints };
 }
 
-// The values now that code on its own used. One that the change can reach cannot tell what the code would have read, even if it is the same now.
-function holdUsed(all) {
+// The values now that code on its own read.
+function holdUsed() {
 	var values = [];
 
 	prune();
 	used.forEach(function (names, object) {
 		Object.keys(names).forEach(function (name) {
-			var value = hold(object, name);
-
-			if (names[name]) {
-				listNames(name, value).forEach(function (other) {
-					if (all.some(function (update) { return canMove(update, object, other); })) throw Error("code that ran used " + other + ", which can change");
-				});
-			}
-			values.push({ object: object, name: name, value: value });
+			if (Object.keys(names[name].readers).length) values.push({ object: object, name: name, readers: names[name].readers, value: hold(object, name) });
 		});
 	});
 
 	return values;
 }
 
-// Whether the changed files can give an object another value, now or at the start.
-function canMove(update, object, name) {
-	if (update.moves.indexOf(name) < 0 && (!update.canAll || update.quiet.indexOf(name) >= 0)) return false;
+// The code that read a value which the update changed, and that did not run again. What it did with the old value stays.
+function listHints(before) {
+	var hints = {};
 
-	return !Object.keys(update.still).some(function (file) {
-		return update.still[file].some(function (entry) {
-			return entry[1].indexOf(name) >= 0 && findLive(file).some(function (unit) {
-				return unit.parts[entry[0].uid] === object || unit.run("typeof " + entry[0].id + " === 'undefined' ? null : " + entry[0].id) === object;
-			});
-		});
+	before.forEach(function (entry) {
+		var readers = Object.keys(entry.readers).filter(function (trace) { return !(trace in late); });
+
+		if (!readers.length || !isObject(entry.object)) return;
+
+		var value = hold(entry.object, entry.name);
+
+		if (isSame(entry.value, value)) return;
+
+		var name = /\W/.test(entry.name) ? findChange(entry.value, value) : entry.name;
+
+		readers.forEach(function (trace) { hints[trace + " " + name] = { trace: trace, name: name }; });
 	});
+
+	return Object.keys(hints).map(function (key) { return hints[key]; });
 }
 
-function listNames(name, pairs) {
-	return /\W/.test(name) ? pairs.map(function (pair) { return pair[0]; }) : [name];
+// The name of the first pair that is different.
+function findChange(old, now) {
+	for (var at = 0; at < old.length && at < now.length; at++) if (!isSame(old[at], now[at])) return now[at][0];
+
+	return "children";
 }
 
 function lookAt(page, each) {
@@ -634,17 +653,14 @@ function lookAt(page, each) {
 }
 
 // Qt gives a row or a view its new places only before it draws the next picture. Do that now, thus code that hears of it runs now.
-function settle(page, shapes) {
-	var isUsed = false;
+function settle(page) {
 	var isMoved = true;
 
-	used.forEach(function (names) { isUsed = isUsed || Object.keys(names).some(function (name) { return /\W/.test(name) || shapes.indexOf(name) >= 0; }); });
 	// The size of a row can change the row around it, and this goes from the inside to the outside.
 	for (var left = 20; isMoved; left--) {
 		if (!left) throw Error("the rows do not come to rest");
 		isMoved = false;
 		lookAt(page, function (item) {
-			if (isUsed && isLayout(item)) throw Error("code that ran used a size that a layout can change");
 			if (!item.forceLayout) return;
 
 			var size = [item.implicitWidth, item.implicitHeight, item.contentWidth, item.contentHeight];

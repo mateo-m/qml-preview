@@ -34,7 +34,11 @@
   "ignore": [
     "tests",
     "example",
-    "tools"
+    "tools",
+    "vendor",
+    "docs",
+    "uv.lock",
+    "package.json#devDependencies"
   ],
   "internal": [
     "Settings.load",

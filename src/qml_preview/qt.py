@@ -14,6 +14,9 @@ def choose(wanted):
         return
     if version:
         raise ConfigError(f"this process already uses Qt {version}, and the app asks for Qt {wanted}. Open it in another process")
+    if wanted == 6:
+        # Qt 6.12.1 never ends its work on a file from its cache whose alias names a property that is gone.
+        os.environ["QML_DISABLE_DISK_CACHE"] = "1"
     # On Windows, both bindings put their own libraries of Qt on the PATH. The program of an app has other ones.
     environment = dict(os.environ)
     try:

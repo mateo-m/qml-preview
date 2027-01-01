@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
 
@@ -110,13 +108,14 @@ jobs:
           repository: ${{ github.repository }}.wiki
           ref: ${{ steps.lock.outputs.wiki }}
           path: .wiki
-      - run: bun run wiki eval
       - run: bun run wiki check
-        env:
+        env: &qt
           QT5_PYTHON: ${{ github.workspace }}/.venv/bin/python
           QT_QPA_PLATFORM: offscreen
           # The runners have no OpenGL.
           QT_QUICK_BACKEND: software
+      - run: bun run wiki eval
+        env: *qt
       - run: bun pm pack
       - run: uv build --wheel --out-dir build
       - name: Check that both packages have one version

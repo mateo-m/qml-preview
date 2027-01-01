@@ -5,7 +5,7 @@ from functools import cache
 from pathlib import Path
 
 from . import qt, stand_ins_folder
-from .hot import SCRIPTS
+from .hot import SCRIPTS, Cold
 from .preview import LATE, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken
 from .qt import QtCore, QtGui, QtQml, QtQuick, delete, evaluate, qml_folder
@@ -14,6 +14,7 @@ from .store import Store
 KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F5 Open again    F11 Full screen"
 # A state keeper that has an error says nothing, and must not hide the app for ever.
 RESTORE_LIMIT = 10_000
+NO_VALUE = "Unable to assign [undefined]"
 
 
 class Remote(QtCore.QObject):
@@ -125,6 +126,8 @@ class WindowPreview(Preview):
         super().__init__(config, data)
         self.is_hidden, self.holds, self.own_size = is_hidden, 0, None
         self.engine = self.page = self.keeper = None
+        # What Qt said about a binding without a value.
+        self.lost = ""
         self.checker = QtQml.QQmlEngine(self)
         # The window on the screen: ours, or the root object of the app.
         self.window = self.frame = create_window(is_hidden)
@@ -183,8 +186,13 @@ class WindowPreview(Preview):
     def apply(self, job):
         # An update looks at all the items of the window. On Qt 5.15, the bindings of an item stop when an engine that saw it goes away.
         self.cover.setParentItem(None)
+        self.lost = ""
         try:
-            return super().apply(job)
+            done = super().apply(job)
+            # Such a binding leaves the old value, and a new start has the first one of Qt.
+            if self.lost:
+                raise Cold(f"a value cannot change: {self.lost}")
+            return done
         finally:
             self.cover.setParentItem(self.window.contentItem())
 
@@ -269,6 +277,8 @@ class WindowPreview(Preview):
 
     def hear_warnings(self, warnings):
         for warning in warnings:
+            if NO_VALUE in warning.description():
+                self.lost = warning.description()
             _, late, reason = warning.description().partition(LATE)
             if late:
                 # Not inside the code of the app that gave the warning.
