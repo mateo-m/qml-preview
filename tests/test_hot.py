@@ -8,7 +8,7 @@ import pytest
 
 from qml_preview.check import open_hidden
 from qml_preview.hot import Comparison, Version, add_marks, add_script_marks, read_first
-from qml_preview.qt import QtCore
+from qml_preview.qt import QtCore, QtTest
 from qml_preview.syntax import Unreadable, read_qml, read_script
 
 Qt = QtCore.Qt
@@ -282,7 +282,6 @@ def write_app(app, body, files):
     ("Item { property int a; property int b; onAChanged: b = a * 2; Component.onCompleted: a = 4 }", [("* 2", "* 3")], "b", 12, "onAChanged ran already", {}),
     ("Item { property int b; function add() { b++ } signal hit(); onHit: add(); Component.onCompleted: { hit() } }", [("b++", "b += 5")],
      "b", 5, "add ran already", {}),
-    ("Item { width: 20; Component.onCompleted: { width += 5 } }", [("width: 20", "width: 30")], "width", 35, "code that ran set width", {}),
     # Ids of new and replaced objects.
     ("Item { Item { id: one; width: 100 } Text { text: 'hello' } }", [("one; width", "one; property int q: 3; width"), ("'hello'", "String(one.width)")],
      "children[1].text", "100", HOT, {}),
@@ -317,8 +316,6 @@ def write_app(app, body, files):
     ("Item { Box { Text { text: 'user' } } }", [("Item { }", "Item { Text { text: 'new' } }")],
      "[].map.call(children[0].children, item => item.text).join()", "new,user", "its place between other items is not known", {"Box.qml": "import QtQuick 2.15\nItem { }"}),
     ("Item { Item {} }", [("Item {}", "Item {} Timer {}")], "resources.length", 1, "only an item can come", {}),
-    ("Item { Row { Item { width: 5; height: 5 } Item { width: 9; height: 9 } Item { width: 7; height: 7 } } }", [("width: 9", "width: 0")],
-     "children[0].children[1].x", 0, "a row left out an item", {}),
     # An id of the entry, which `evaluate` sees, for an object that must be made again.
     ("Item { property int a: 1; Text { id: label; text: if (a) 'old'; else 'last' } }", [("old", "new")], "label.text", "new",
      "main.qml has a new object for the id label", {}),
@@ -327,22 +324,17 @@ def write_app(app, body, files):
     # A type with the name of its base, two times.
     ("import 'one'\nItem { Mark { text: 'a' } }", [("'a'", "'b'")], "children[0].text", "b", HOT,
      {"one/Mark.qml": "import QtQuick 2.15\nimport '../two' as Two\nTwo.Mark {}", "two/Mark.qml": "import QtQuick 2.15\nText {}"}),
-    # What else sets a value: a state of the type, an alias that code sets, here and in another file, and code that has the name as a text.
+    # A state of the type sets the value too.
     ("Item { Card { width: 10 } }", [("width: 10", "width: 20")], "children[0].width", 45, "width at main.qml:2 also changes",
      {"Card.qml": "import QtQuick 2.15\nItem { id: card; state: 'big'; states: State { name: 'big'; PropertyChanges { target: card; width: 45 } } }"}),
-    ("Item { property alias size: box.width; Item { id: box; width: 10 } Component.onCompleted: size = 99 }", [("width: 10", "width: 20")], "size", 99,
-     "code can set width at main.qml:2 through size", {}),
-    ("Item { property alias size: card.size; Card { id: card } Component.onCompleted: size = 99 }", [("size: 10", "size: 20")], "size", 99,
-     "code can set size at Card.qml:2 through size", {"Card.qml": "import QtQuick 2.15\nItem { property int size: 10 }"}),
-    ("Item { Item { id: box; width: 10 } Component.onCompleted: Object.assign(box, { width: 70 }) }", [("width: 10", "width: 20")], "children[0].width", 70,
-     "code that ran set width", {}),
-    ("Item { property string key: 'width'; Item { id: box; width: 10 } Component.onCompleted: box[key] = 70 }", [("width: 10", "width: 20")], "children[0].width", 70,
-     "code that ran set width", {}),
     # An alias of the object itself.
     ("Item { Item { id: box; property alias self: box; width: 10 } }", [("width: 10", "width: 20")], "children[0].width", 20, HOT, {}),
     # A binding that fails because of another value.
     ("Item { property bool ready: true; property var all: ({ name: 'yes' }); Text { text: (ready ? all : null).name } }", [("ready: true", "ready: false")],
      "children[0].text", "", "a value cannot change", {}),
+    ("Item { property bool flag: true; Item { property int size: flag ? 20 : 'bad' } }", [("flag: true", "flag: false")], "children[0].size", 0, "a value cannot change", {}),
+    # A function of the app with the name of one of Qt.
+    ("Item { property int calls: 0; function forceLayout() { calls++ } Text { text: 'a' + calls } }", [("'a'", "'b'")], "children[0].text", "b0", HOT, {}),
     # A component finds the ids of the file that uses it.
     ("Item { Caption {} }", [("Item { Caption", "Item { Item { id: banner } Caption")], "children[1].text", "there", "Caption.qml uses the id banner of main.qml",
      {"Caption.qml": "import QtQuick 2.15\nText { text: typeof banner === 'undefined' ? 'missing' : 'there' }"}),
@@ -362,57 +354,40 @@ def test_a_hot_result_is_the_one_of_a_new_start(app, body, edits, words, value, 
         assert check.evaluate(words) == value
 
 
-# What startup code made from an old value is state, as if a person had made it. The hints tell about it, and the value of `words` shows it.
-@pytest.mark.parametrize(("body", "edit", "words", "value", "hints"), [
-    ("Item { property int a: 1; property int b; Component.onCompleted: { b = a } }", ("a: 1", "a: 2"), "[a, b].join()", "2,1",
-     ["Component.onCompleted of main.qml:2 used the old a"]),
-    ("Item { id: page; property int a: 1; property int b; function copy() { b = page.a } Component.onCompleted: copy() }", ("a: 1", "a: 2"),
-     "[a, b].join()", "2,1", ["copy of main.qml:2 used the old a"]),
-    ("Item { Loader { sourceComponent: Component { Item { property int a: 1; property int b; Component.onCompleted: b = a } } } }", ("a: 1", "a: 2"),
-     "[children[0].item.a, children[0].item.b].join()", "2,1", ["Component.onCompleted of main.qml:2 used the old a"]),
-    ("Item { id: page; property int a: 1; property string key: 'a'; property int b; Component.onCompleted: b = page[key] }", ("a: 1", "a: 3"), "b", 1,
-     ["Component.onCompleted of main.qml:2 used the old a"]),
-    ("Item { property int b; Row { Item { width: 5; height: 5 } Item { id: last; width: 5; height: 5 } } Component.onCompleted: b = last.x }",
-     ("Item { width: 5", "Item { width: 9"), "b", 5, ["Component.onCompleted of main.qml:2 used the old x"]),
-    # A value that the edit does not change, and code that runs again with the new one.
-    ("Item { property int a: 1; property int b; z: 1; Component.onCompleted: b = a }", ("z: 1", "z: 2"), "[z, b].join()", "2,1", []),
-    ("Item { property int a: 1; property int b; onAChanged: b = a; Component.onCompleted: a = 4; Item { id: inner; width: 10; onWidthChanged: b = width } }",
-     ("width: 10", "width: 20"), "b", 20, ["onWidthChanged of main.qml:2 ran because of the update"]),
-    # Code that runs only because of the edit, in a handler and in a binding.
-    ("Item { property int a: 1; property string b: 'first'; onAChanged: b = 'changed' }", ("a: 1", "a: 2"), "b", "changed",
-     ["onAChanged of main.qml:2 ran because of the update"]),
-    ("Item { property int a: 1; property int runs: 0; function count() { runs++; return '' } Text { text: count() + a } }", ("a: 1", "a: 2"), "children[0].text", "2",
-     ["text of main.qml:2 ran because of the update"]),
-    ("Item { property int peak; onChildrenChanged: peak = Math.max(peak, children.length); Text { text: 'one' } Text { text: 'two' } }",
-     ("Text { text: 'two'", "Text { text: 'new' } Text { text: 'two'"), "children[1].text", "new", ["onChildrenChanged of main.qml:2 ran because of the update"]),
+# The line that changes wins, and all the rest is state: code that ran before does not run again.
+@pytest.mark.parametrize(("body", "edit", "words", "value", "fresh"), [
+    # Code that read the old value.
+    ("Item { property int a: 1; property int b; Component.onCompleted: b = a }", ("a: 1", "a: 2"), "[a, b].join()", "2,1", "2,2"),
+    # Code that set the value, also through an alias.
+    ("Item { Item { width: 20; Component.onCompleted: { width += 5 } } }", ("width: 20", "width: 30"), "children[0].width", 30, 35),
+    ("Item { property alias size: box.width; Item { id: box; width: 10 } Component.onCompleted: this['size'] = 99 }", ("width: 10", "width: 20"), "size", 20, 99),
+    # Code that waits for a new value.
+    ("Item { property int a: 1; property string b: 'first'; onAChanged: b = 'changed' }", ("a: 1", "a: 2"), "b", "changed", "first"),
+    ("Item { property int a: 1; property int b; function handle() { b += 1 } Component.onCompleted: aChanged.connect(handle) }", ("a: 1", "a: 2"), "b", 1, 0),
     # The preview stops a `Behavior` while an update runs.
     ("Item { id: page; property real shade: 1; property bool b; z: 1; opacity: shade; Component.onCompleted: shade = 0.5; "
-     "Behavior on opacity { onTargetValueChanged: page.b = enabled; NumberAnimation { duration: 1 } } }", ("z: 1", "z: 2"), "[z, b].join()", "2,true", []),
+     "Behavior on opacity { onTargetValueChanged: page.b = enabled; NumberAnimation { duration: 1 } } }", ("z: 1", "z: 2"), "[z, b].join()", "2,true", "2,true"),
 ])
-def test_a_value_that_startup_code_read_changes_hot_with_a_hint(app, body, edit, words, value, hints):
+def test_the_line_that_changes_wins_and_the_rest_is_state(app, body, edit, words, value, fresh):
     write_app(app, body, {})
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", *edit) == HOT
         assert check.evaluate(words) == value
-        assert check.preview.hints == hints
+        check.press(Qt.Key_F5)
+        check.wait_until(lambda: check.updates[-1] == "opened again: F5", "Still the same app")
+        assert check.evaluate(words) == fresh
 
 
-def test_a_script_that_reads_a_value_of_its_file_gives_a_hint(app):
-    write_app(app, "import 'lib.js' as Lib\nItem { property int a: 1; property int b; Component.onCompleted: b = Lib.read() }",
-              {"lib.js": "function read() { return a }"})
+@pytest.mark.parametrize(("code", "value"), [
+    ("const user = { get name() { return ++runs } }; seen = user.name", 1),
+    ("const user = { get objectName() { return ++runs }, name: 42 }; seen = user.name + runs", 42),
+    pytest.param("const user = { get profile() { return { name: ++runs } } }; seen = user?.profile.name", 1,
+                 marks=pytest.mark.skipif("config.getoption('--qt') == 5", reason="Qt 5.15 does not know `?.`")),
+])
+def test_our_additions_run_no_code_of_the_app_a_second_time(app, code, value):
+    write_app(app, f"Item {{ property int runs; property int seen; function read() {{ {code} }} Component.onCompleted: read() }}", {})
     with open_hidden(app.folder) as check:
-        assert save(check, app, "main.qml", "a: 1", "a: 2") == HOT
-        assert check.preview.hints == ["read of lib.js used the old a"]
-
-
-@pytest.mark.skipif("config.getoption('--qt') == 5", reason="Qt 5.15 does not know `?.`")
-def test_our_additions_keep_the_end_of_an_optional_path(app):
-    write_app(app, "Item { property var user: null; property Item some: Item { property Item box: Item { property int deep: 5 } } property string name: 'none'; property int size\n"
-                   "Component.onCompleted: { name = user?.profile.name || 'guest'; size = some?.box.deep } }", {})
-    with open_hidden(app.folder) as check:
-        assert check.evaluate("name + size") == "guest5"
-        assert save(check, app, "main.qml", "deep: 5", "deep: 6") == HOT
-        assert check.preview.hints == ["Component.onCompleted of main.qml:2 used the old deep"]
+        assert check.evaluate("seen") == value
 
 
 def test_a_picture_that_changes_keeps_the_bindings_of_its_image(app):
@@ -425,11 +400,32 @@ def test_a_picture_that_changes_keeps_the_bindings_of_its_image(app):
         assert check.evaluate("(use = true, [children[0].cache, children[0].asynchronous].join())") == "true,true"
 
 
-def test_a_required_property_of_the_entry_keeps_the_last_good_version(app):
+@pytest.mark.parametrize("new", ["required property int extra", "property int extra; required extra"])
+def test_a_required_property_of_the_entry_keeps_the_last_good_version(app, new):
     write_app(app, "Item { property int extra: 1; Text { text: 'good' } }", {})
     with open_hidden(app.folder) as check:
-        save(check, app, "main.qml", "property int extra: 1", "required property int extra")
+        save(check, app, "main.qml", "property int extra: 1", new)
         assert check.problem["message"] == "Nothing gives a value to the required property extra."
+        assert check.sees("good")
+
+
+@pytest.mark.parametrize(("body", "files"), [
+    ("import 'a' as A\nA.Card { Text { text: 'ok' } }", {"a/Card.qml": "Item {}", "b/Card.qml": "Item { required property string name }"}),
+    ("FocusScope { Text { text: 'ok' } }", {"b/FocusScope.qml": "Item { required property string name }"}),
+])
+def test_a_required_property_of_another_type_with_the_same_name(app, body, files):
+    write_app(app, body, {name: f"import QtQuick 2.15\n{text}" for name, text in files.items()})
+    with open_hidden(app.folder) as check:
+        assert check.sees("ok")
+        assert not check.problem
+
+
+def test_a_required_property_that_only_qt_finds_keeps_the_last_good_version(app):
+    write_app(app, "import 'a' as A\nA.Card { Text { text: 'good' } }",
+              {"a/Card.qml": "import QtQuick 2.15\nItem { property string name }", "b/Card.qml": "import QtQuick 2.15\nItem {}"})
+    with open_hidden(app.folder) as check:
+        save(check, app, "a/Card.qml", "property string name", "required property string name")
+        assert check.problem["message"] == "Required property name was not initialized"
         assert check.sees("good")
 
 
@@ -439,13 +435,28 @@ def test_files_of_a_test_are_not_a_part_of_the_app(app):
         assert not check.problem
 
 
-def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app):
-    write_app(app, "Item { Loader { id: late; active: false; sourceComponent: Component { Item { property int a: 1; property int b; "
-                   "Item { Component.onCompleted: parent.b = parent.a } } } } }", {})
+@pytest.mark.parametrize(("code", "value", "done"), [
+    ("Item { Component.onCompleted: parent.b = parent.a }", 2, HOT),
+    ("onAChanged: b++", 0, "opened again: onAChanged ran with an old value"),
+])
+def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app, code, value, done):
+    write_app(app, f"Item {{ Loader {{ id: late; active: false; sourceComponent: Component {{ Item {{ property int a: 1; property int b; {code} }} }} }} }}", {})
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", "a: 1", "a: 2") == HOT
         check.evaluate("late.active = true")
-        check.wait_until(lambda: check.evaluate("!late.item || late.item.a === late.item.b"), "The page keeps the old value")
+        check.wait_until(lambda: check.updates[-1] == done, "The page keeps the old value")
+        check.evaluate("late.active = true")
+        assert check.evaluate("[late.item.a, late.item.b].join()") == f"2,{value}"
+
+
+def test_rows_that_come_after_an_update_need_no_new_start(app):
+    write_app(app, "ListView { width: 50; height: 50; model: 99; delegate: Text { property int seen; height: 20; text: 'old'; Component.onCompleted: seen = index } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        assert check.evaluate("(contentY = 900, itemAt(5, 910).text + itemAt(5, 910).seen)") == "new45"
+        # The preview hears of a late error only after the code of the app.
+        QtTest.QTest.qWait(200)
+        assert check.updates[-1] == HOT
 
 
 def test_a_function_that_only_now_runs_on_its_own(app):
@@ -462,6 +473,9 @@ def test_a_function_that_only_now_runs_on_its_own(app):
      "(children[0].text = 'a', children[1].text = 'b', children[2].text = 'c')", "[0, 1, 2].map(at => children[at].text).join()", "a,b,c", HOT),
     ("Item { TextInput { width: 10 } TextInput { width: 20 } }", "width: 10 } TextInput { width: 20", "width: 20 } TextInput { width: 10",
      "(children[0].text = 'a', children[1].text = 'b')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
+    ("Item { TextInput { property string field: 'name'; width: 10 } TextInput { property string field: 'city'; width: 20 } }",
+     "'name'; width: 10 } TextInput { property string field: 'city'; width: 20", "'city'; width: 21 } TextInput { property string field: 'name'; width: 11",
+     "(children[0].text = 'Ana', children[1].text = 'Paris')", "children[0].text + children[1].text", "", "opened again: objects of main.qml:2 changed their order"),
     ("Item { Text {} Item { TextInput { id: edit; focus: true } } }", "Item { TextInput", "Item { property int extra: 1; TextInput",
      "edit.text = 'draft'", "children[1].children[0].activeFocus", True, "opened again: main.qml:2 declares other properties"),
     # What is not in the changed part keeps its state.

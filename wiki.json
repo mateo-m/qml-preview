@@ -48,7 +48,9 @@
   "external": {
     "Qt": [
       "StackView",
-      "ApplicationWindow"
+      "ApplicationWindow",
+      "onWidthChanged",
+      "onChildrenChanged"
     ],
     "uv": [
       "uvx"

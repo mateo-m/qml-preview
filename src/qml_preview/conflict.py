@@ -76,9 +76,8 @@ def find_setters(doc):
 class Files:
     """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
 
-    def __init__(self, docs, read_names, written=frozenset()):
-        # `written` has the names of the properties that code on its own sets.
-        self.docs, self.files, self.names, self.written = docs, {}, {}, written
+    def __init__(self, docs, read_names):
+        self.docs, self.files, self.names = docs, {}, {}
         self.users, self.roots, self.setters, self.keys = defaultdict(list), defaultdict(list), [], set()
         for file, doc in docs.items():
             self.setters += find_setters(doc)
@@ -174,6 +173,4 @@ class Files:
         for owner, alias, path in self.list_aliases(node, name):
             if (owner, alias) in seen:
                 continue
-            if alias in self.written:
-                raise Cold(f"code can set {name} at {place} through {alias}")
             self.refuse_conflict(owner, path, place, (*seen, (owner, alias)))

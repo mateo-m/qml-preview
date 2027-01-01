@@ -54,6 +54,29 @@ def test_an_object_that_the_program_can_find_stays_until_a_new_start(small):
         assert check.updates[-1] == "opened again: the program can find the changed object by its name"
 
 
+def test_an_object_of_a_component_that_the_program_can_find(small):
+    app = small("disk")
+    app.write("app/Card.qml", 'import QtQuick 2.15\nItem { Text { objectName: "found" } }')
+    app.change("app/main.qml", 'Text { text: "good" }', 'Text { text: "good" }\n\tCard {}')
+    with open_hidden(app.folder) as check:
+        app.change("app/main.qml", "\n\tCard {}", "")
+        check.wait_until(lambda: len(check.updates) == 2, "No update", 10)
+        assert check.updates[-1] == "opened again: the program can find the changed object by its name"
+
+
+@pytest.mark.parametrize("mode", ["disk", "own"])
+def test_a_program_keeps_its_last_good_page(small, mode):
+    app = small(mode)
+    with open_hidden(app.folder) as check:
+        # Qt finds this error only when it makes the objects. The program is then gone.
+        app.change("app/main.qml", "\theight: 120", "\theight: 120\n\trequired property int size")
+        check.wait_until(lambda: check.problem, "No card", 30)
+        check.wait_until(lambda: check.page and check.sees("good"), "The last good page is gone", 30)
+        app.change("app/main.qml", "\n\trequired property int size", "")
+        check.wait_until(lambda: not check.problem, "The card stays", 30)
+        assert check.sees("good")
+
+
 @pytest.mark.parametrize("mode", ["disk", "own"])
 def test_a_program_stays_when_its_entry_goes(small, mode):
     app = small(mode)

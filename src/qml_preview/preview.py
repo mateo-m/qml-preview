@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+from contextlib import suppress
 from filecmp import cmp
 from hashlib import sha256
 from pathlib import Path
@@ -70,8 +71,6 @@ class Preview(QtCore.QObject):
         self.problem, self.files, self.opened_keeper, self.state = None, {}, b"", ""
         # What each version did: "hot update", "opened", or "opened again: " with the reason.
         self.updates = []
-        # What the last hot update tells about code that used an old value, or that ran because of it.
-        self.hints = []
         self.live = Live(config, self)
         self.live.started.connect(self.show_update)
         self.live.prepared.connect(self.take)
@@ -121,7 +120,7 @@ class Preview(QtCore.QObject):
         """Open the version that the live thread prepared, or show its problem."""
         if not self.is_open():
             return
-        start, self.hints = perf_counter(), []
+        start, was_loaded = perf_counter(), self.is_loaded()
         try:
             if isinstance(prepared, Broken):
                 raise prepared
@@ -138,6 +137,10 @@ class Preview(QtCore.QObject):
                         self.open()
                 except Broken:
                     put_back(before)
+                    if was_loaded and not self.is_loaded():
+                        # A program ends before its next version starts, and Qt finds some errors only while an app starts.
+                        with suppress(Broken):
+                            self.open()
                     raise
                 self.tell(start, done)
             self.show_problem(None)
@@ -160,10 +163,7 @@ class Preview(QtCore.QObject):
             self.check([path.relative_to(self.folder).as_posix() for path in before if path.is_file()])
             update = self.hot.plan(before, bool(self.config.keeper))
             self.hot.write(update)
-            done = json.loads(self.apply(update.job))
-            if not done["reason"]:
-                self.hints = [*dict.fromkeys(self.hot.describe(done))]
-            return done["reason"]
+            return self.apply(update.job)
         except (Cold, RuntimeError) as reason:
             return str(reason)
 
@@ -173,8 +173,6 @@ class Preview(QtCore.QObject):
     def tell(self, start, done):
         self.updates.append(done)
         print(f"{strftime('%H:%M:%S')} {done} ({(perf_counter() - start) * 1000:.0f} ms)", flush=True)
-        for hint in self.hints:
-            print(f"         {hint}", flush=True)
 
     def ask(self, name, *values):
         """Call a function of `runtime.js`."""

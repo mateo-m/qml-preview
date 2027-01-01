@@ -16,7 +16,7 @@ KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F5 Op
 # A state keeper that has an error says nothing, and must not hide the app for ever.
 RESTORE_LIMIT = 10_000
 # A binding that says one of these keeps its old value.
-NO_VALUE = re.compile(r"Unable to assign \[undefined\]|\b\w*Error: ")
+NO_VALUE = re.compile(r"Unable to assign|\b\w*Error: ")
 
 
 class Remote(QtCore.QObject):
@@ -97,6 +97,16 @@ def list_visible(item):
 
 def read_texts(window):
     return [text for item in list_visible(window.contentItem()) if isinstance(text := item.property("text"), str) and text]
+
+
+def list_types(page):
+    """The names of the files that Qt made an object from: the class of one from `Card.qml` is `Card_QMLTYPE_3`."""
+    meta = page.metaObject()
+    while meta:
+        name, mark, _ = meta.className().partition("_QMLTYPE_")
+        if mark:
+            yield name
+        meta = meta.superClass()
 
 
 def load_part(part, file):
@@ -237,8 +247,6 @@ class WindowPreview(Preview):
     def compile(self):
         """Read all the screens, also those that open later."""
         self.hot.prepare()
-        if name := self.hot.find_required():
-            raise Broken(self.find_problem(str(self.config.entry), f"Nothing gives a value to the required property {name}."))
         folder = self.hot.running
         while True:
             engine = QtQml.QQmlEngine()
@@ -272,6 +280,9 @@ class WindowPreview(Preview):
         if not isinstance(page, (QtQuick.QQuickItem, QtQuick.QQuickWindow)):
             delete(page)
             raise Broken(self.find_problem(str(self.config.entry), "The root object of the app must be an item or a window."))
+        if name := self.hot.find_required({*list_types(page)}):
+            delete(page)
+            raise Broken(self.find_problem(str(self.config.entry), f"Nothing gives a value to the required property {name}."))
         return engine, entry, page, parts.get(str(self.config.keeper))
 
     def find_place(self, errors):
@@ -309,6 +320,10 @@ class WindowPreview(Preview):
         else:
             page.setParentItem(self.window.contentItem())
         entry.completeCreate()
+        if entry.isError():
+            problem = self.find_place(entry.errors())
+            self.close_page()
+            raise Broken(problem)
         if is_window:
             size = page.size()
             self.move_to(page)
