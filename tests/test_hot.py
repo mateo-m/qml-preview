@@ -322,18 +322,42 @@ def write_app(app, body, files):
     # An id of the entry, which `evaluate` sees, for an object that must be made again.
     ("Item { property int a: 1; Text { id: label; text: if (a) 'old'; else 'last' } }", [("old", "new")], "label.text", "new",
      "main.qml has a new object for the id label", {}),
+    # On Qt 5.15, the imports of a script do not work in an inline component.
+    ("Item { component Mark: Text { text: 'one' } Mark {} Mark { Text { text: 'in' } } }", [("'one'", "'two'")], "[children[0].text, children[1].text].join()", "two,two", HOT, {}),
+    # A type with the name of its base, two times.
+    ("import 'one'\nItem { Mark { text: 'a' } }", [("'a'", "'b'")], "children[0].text", "b", HOT,
+     {"one/Mark.qml": "import QtQuick 2.15\nimport '../two' as Two\nTwo.Mark {}", "two/Mark.qml": "import QtQuick 2.15\nText {}"}),
+    # What else sets a value: a state of the type, an alias that code sets, here and in another file, and code that has the name as a text.
+    ("Item { Card { width: 10 } }", [("width: 10", "width: 20")], "children[0].width", 45, "width at main.qml:2 also changes",
+     {"Card.qml": "import QtQuick 2.15\nItem { id: card; state: 'big'; states: State { name: 'big'; PropertyChanges { target: card; width: 45 } } }"}),
+    ("Item { property alias size: box.width; Item { id: box; width: 10 } Component.onCompleted: size = 99 }", [("width: 10", "width: 20")], "size", 99,
+     "code can set width at main.qml:2 through size", {}),
+    ("Item { property alias size: card.size; Card { id: card } Component.onCompleted: size = 99 }", [("size: 10", "size: 20")], "size", 99,
+     "code can set size at Card.qml:2 through size", {"Card.qml": "import QtQuick 2.15\nItem { property int size: 10 }"}),
+    ("Item { Item { id: box; width: 10 } Component.onCompleted: Object.assign(box, { width: 70 }) }", [("width: 10", "width: 20")], "children[0].width", 70,
+     "code that ran set width", {}),
+    ("Item { property string key: 'width'; Item { id: box; width: 10 } Component.onCompleted: box[key] = 70 }", [("width: 10", "width: 20")], "children[0].width", 70,
+     "code that ran set width", {}),
+    # An alias of the object itself.
+    ("Item { Item { id: box; property alias self: box; width: 10 } }", [("width: 10", "width: 20")], "children[0].width", 20, HOT, {}),
+    # A binding that fails because of another value.
+    ("Item { property bool ready: true; property var all: ({ name: 'yes' }); Text { text: (ready ? all : null).name } }", [("ready: true", "ready: false")],
+     "children[0].text", "", "a value cannot change", {}),
+    # A component finds the ids of the file that uses it.
+    ("Item { Caption {} }", [("Item { Caption", "Item { Item { id: banner } Caption")], "children[1].text", "there", "Caption.qml uses the id banner of main.qml",
+     {"Caption.qml": "import QtQuick 2.15\nText { text: typeof banner === 'undefined' ? 'missing' : 'there' }"}),
     # Another function of the same script counts how often it runs.
     ("import 'lib.js' as Lib\nItem { Text { text: Lib.count() } Text { text: Lib.label() } }", [("old", "new")], "[children[0].text, children[1].text].join()",
      "1,new", HOT, {"lib.js": LIBRARY}),
 ])
 def test_a_hot_result_is_the_one_of_a_new_start(app, body, edits, words, value, done, files):
     write_app(app, body, files)
-    changed = next(reversed(files), "main.qml")
     with open_hidden(app.folder) as check:
         for old, new in edits:
-            last = save(check, app, changed, old, new)
+            last = save(check, app, next((name for name in reversed(files) if old in files[name]), "main.qml"), old, new)
         assert last == HOT if done == HOT else last.startswith(f"opened again: {done}"), last
-        assert check.evaluate(words) == value
+        # Qt removes an old item a moment later.
+        check.wait_until(lambda: check.evaluate(words) == value, f"Not {value!r}", 5)
     with open_hidden(app.folder) as check:
         assert check.evaluate(words) == value
 
@@ -353,7 +377,14 @@ def test_a_hot_result_is_the_one_of_a_new_start(app, body, edits, words, value, 
     # A value that the edit does not change, and code that runs again with the new one.
     ("Item { property int a: 1; property int b; z: 1; Component.onCompleted: b = a }", ("z: 1", "z: 2"), "[z, b].join()", "2,1", []),
     ("Item { property int a: 1; property int b; onAChanged: b = a; Component.onCompleted: a = 4; Item { id: inner; width: 10; onWidthChanged: b = width } }",
-     ("width: 10", "width: 20"), "b", 20, []),
+     ("width: 10", "width: 20"), "b", 20, ["onWidthChanged of main.qml:2 ran because of the update"]),
+    # Code that runs only because of the edit, in a handler and in a binding.
+    ("Item { property int a: 1; property string b: 'first'; onAChanged: b = 'changed' }", ("a: 1", "a: 2"), "b", "changed",
+     ["onAChanged of main.qml:2 ran because of the update"]),
+    ("Item { property int a: 1; property int runs: 0; function count() { runs++; return '' } Text { text: count() + a } }", ("a: 1", "a: 2"), "children[0].text", "2",
+     ["text of main.qml:2 ran because of the update"]),
+    ("Item { property int peak; onChildrenChanged: peak = Math.max(peak, children.length); Text { text: 'one' } Text { text: 'two' } }",
+     ("Text { text: 'two'", "Text { text: 'new' } Text { text: 'two'"), "children[1].text", "new", ["onChildrenChanged of main.qml:2 ran because of the update"]),
     # The preview stops a `Behavior` while an update runs.
     ("Item { id: page; property real shade: 1; property bool b; z: 1; opacity: shade; Component.onCompleted: shade = 0.5; "
      "Behavior on opacity { onTargetValueChanged: page.b = enabled; NumberAnimation { duration: 1 } } }", ("z: 1", "z: 2"), "[z, b].join()", "2,true", []),
@@ -364,6 +395,48 @@ def test_a_value_that_startup_code_read_changes_hot_with_a_hint(app, body, edit,
         assert save(check, app, "main.qml", *edit) == HOT
         assert check.evaluate(words) == value
         assert check.preview.hints == hints
+
+
+def test_a_script_that_reads_a_value_of_its_file_gives_a_hint(app):
+    write_app(app, "import 'lib.js' as Lib\nItem { property int a: 1; property int b; Component.onCompleted: b = Lib.read() }",
+              {"lib.js": "function read() { return a }"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "a: 1", "a: 2") == HOT
+        assert check.preview.hints == ["read of lib.js used the old a"]
+
+
+@pytest.mark.skipif("config.getoption('--qt') == 5", reason="Qt 5.15 does not know `?.`")
+def test_our_additions_keep_the_end_of_an_optional_path(app):
+    write_app(app, "Item { property var user: null; property Item some: Item { property Item box: Item { property int deep: 5 } } property string name: 'none'; property int size\n"
+                   "Component.onCompleted: { name = user?.profile.name || 'guest'; size = some?.box.deep } }", {})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("name + size") == "guest5"
+        assert save(check, app, "main.qml", "deep: 5", "deep: 6") == HOT
+        assert check.preview.hints == ["Component.onCompleted of main.qml:2 used the old deep"]
+
+
+def test_a_picture_that_changes_keeps_the_bindings_of_its_image(app):
+    write_app(app, "Item { property bool use: false; Image { source: 'icon.png'; cache: use; asynchronous: use } }", {})
+    with open_hidden(app.folder) as check:
+        picture = (app.folder / "app/icon.png").read_bytes()
+        (app.folder / "app/icon.png").write_bytes(picture + b"\0")
+        check.wait_until(lambda: len(check.updates) > 1, "No update", 5)
+        assert check.updates[-1] == HOT
+        assert check.evaluate("(use = true, [children[0].cache, children[0].asynchronous].join())") == "true,true"
+
+
+def test_a_required_property_of_the_entry_keeps_the_last_good_version(app):
+    write_app(app, "Item { property int extra: 1; Text { text: 'good' } }", {})
+    with open_hidden(app.folder) as check:
+        save(check, app, "main.qml", "property int extra: 1", "required property int extra")
+        assert check.problem["message"] == "Nothing gives a value to the required property extra."
+        assert check.sees("good")
+
+
+def test_files_of_a_test_are_not_a_part_of_the_app(app):
+    write_app(app, "Item {}", {"broken.test.qml": "Item {"})
+    with open_hidden(app.folder) as check:
+        assert not check.problem
 
 
 def test_a_page_that_opens_after_an_update_never_starts_with_an_old_value(app):

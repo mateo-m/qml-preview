@@ -315,9 +315,10 @@ function refuseRun(owner, job) {
 
 function refuseSet(object, path) {
 	var name = path.split(".")[0];
-	var value = (used.get(object) || {})[name];
+	var values = used.get(object) || {};
 
-	if (value && value.isSet) throw Error("code that ran set " + name);
+	// Code can set a property whose name only it knows: `item[name] = 5`.
+	if ([name, "*"].some(function (word) { return values[word] && values[word].isSet; })) throw Error("code that ran set " + name);
 }
 
 // The root object of the app.
@@ -541,7 +542,8 @@ function remove(unit, uid, object) {
 	container.destroy();
 }
 
-// Gives the reason why the app must open again, or an empty text, and hints: the code that used an old value, and the name of that value.
+// Gives the reason why the app must open again, or an empty text, hints: the code that used an old value, and the name of that value,
+// and the code that ran during the update.
 function update(page, next) {
 	var owners = [];
 
@@ -559,9 +561,10 @@ function update(page, next) {
 function change(page, owners, all) {
 	var outer = late;
 	var hints = [];
+	var mine = outer || {};
 
 	try {
-		late = outer || {};
+		late = mine;
 		root = page || root;
 
 		var before = holdUsed();
@@ -600,7 +603,7 @@ function change(page, owners, all) {
 		still.count = outer ? 1 : 0;
 	}
 
-	return { reason: "", hints: hints };
+	return { reason: "", hints: hints, ran: Object.keys(mine) };
 }
 
 // The values now that code on its own read.
@@ -694,19 +697,24 @@ function readPictures(page, files) {
 	lookAt(page, function (item) {
 		// Qt 6 gives the address as it stands in the file. Two pictures with one name are both read, which is only more work.
 		if (item.cache !== undefined && item.source !== undefined && names.indexOf(decodeURIComponent(readName(String(item.source)))) >= 0) {
-			images.push({ item: item, cache: item.cache, asynchronous: item.asynchronous });
+			images.push({ item: item, asynchronous: hide(item, "asynchronous", false), cache: hide(item, "cache", false) });
 		}
 	});
+	findWindow(page).releaseResources();
 	// Qt keeps a picture as long as one item shows it, and reads it again when `cache` changes.
 	images.forEach(function (image) {
-		image.item.asynchronous = false;
-		image.item.cache = false;
-	});
-	findWindow(page).releaseResources();
-	images.forEach(function (image) {
-		image.item.cache = true;
-		image.item.cache = image.cache;
-		image.item.asynchronous = image.asynchronous;
+		image.cache.value = true;
+		image.cache.when = false;
+		image.asynchronous.when = false;
+		image.cache.destroy();
+		image.asynchronous.destroy();
 		if (image.item.status === 2) throw Error("a picture still loads");
 	});
+}
+
+// Gives a property another value until `when` of the result is false. Then the app's own value or binding is there again.
+function hide(item, property, value) {
+	if (!shared.hider) shared.hider = Qt.createQmlObject("import QtQml 2.15; QtObject { property Component part: Component { Binding { restoreMode: Binding.RestoreBindingOrValue } } }", still);
+
+	return shared.hider.part.createObject(still, { target: item, property: property, value: value, when: true });
 }

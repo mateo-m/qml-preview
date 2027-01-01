@@ -1,5 +1,6 @@
 """Run an app in a window that stays while its versions come and go."""
 import json
+import re
 import sys
 from functools import cache
 from pathlib import Path
@@ -14,7 +15,8 @@ from .store import Store
 KEYS = "     —     ← ↑ ↓ →    Enter OK    Esc Back    F2 Menu    F5 Open again    F11 Full screen"
 # A state keeper that has an error says nothing, and must not hide the app for ever.
 RESTORE_LIMIT = 10_000
-NO_VALUE = "Unable to assign [undefined]"
+# A binding that says one of these keeps its old value.
+NO_VALUE = re.compile(r"Unable to assign \[undefined\]|\b\w*Error: ")
 
 
 class Remote(QtCore.QObject):
@@ -235,6 +237,8 @@ class WindowPreview(Preview):
     def compile(self):
         """Read all the screens, also those that open later."""
         self.hot.prepare()
+        if name := self.hot.find_required():
+            raise Broken(self.find_problem(str(self.config.entry), f"Nothing gives a value to the required property {name}."))
         folder = self.hot.running
         while True:
             engine = QtQml.QQmlEngine()
@@ -277,7 +281,7 @@ class WindowPreview(Preview):
 
     def hear_warnings(self, warnings):
         for warning in warnings:
-            if NO_VALUE in warning.description():
+            if NO_VALUE.search(warning.description()):
                 self.lost = warning.description()
             _, late, reason = warning.description().partition(LATE)
             if late:

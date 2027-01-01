@@ -148,8 +148,10 @@ class Recorder:
 
 # The error card shows this path.
 root = Path(os.environ["PUBLIC"]) / "timer"
-(root / "app").mkdir(parents=True)
+# An error if it is there already, because the end deletes it.
+root.mkdir()
 try:
+    (root / "app").mkdir()
     file = root / "app/main.qml"
     file.write_text(CODE, encoding="utf-8")
     (root / "app/Label.qml").write_text(LABEL, encoding="utf-8")

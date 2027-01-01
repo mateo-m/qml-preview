@@ -85,7 +85,8 @@ class Region:
     script_reads: set = field(default_factory=set)
     # What it reads and sets of each object that has a name. "" is for a name alone. A set value has a "=" before it.
     names: dict = field(default_factory=lambda: defaultdict(set))
-    # The start and end of each other object, what the code uses of it, and whether a binding hears about a change of that.
+    # The start and end of each other object, what the code uses of it, and whether a binding hears about a change of that. In `a?.b.c`,
+    # no call can go around `a?.b`, thus there the end is the one of all the path, and the last item has the code of the object.
     looks: list = field(default_factory=list)
     # The names that it declares, and those in the objects that it makes: `{ width: 5 }`.
     locals: set = field(default_factory=set)
@@ -193,6 +194,8 @@ class Reader:
         while at >= 0:
             while self.text(at) in (")", "]") and at in self.pairs:
                 is_index, at = self.text(at) == "]", self.pairs[at] - 1
+                if self.text(at) == "?.":
+                    at -= 1
                 if at < 0 or self.text(at) not in (")", "]") and (self.tokens[at].kind != "word" or self.text(at) in KEYWORDS):
                     # `(a || b).width` or `[a, b].width`
                     return None if is_index else at + 1
@@ -216,13 +219,31 @@ class Reader:
             return self.text(self.pairs[at - 1] - 1) in ("var", "let", "const")
         return self.is_own(at - 3) if self.is_member(at - 1) else self.is_local(at - 1)
 
+    def look(self, at, name, is_lookup):
+        """The code uses `name` of the object whose path ends at `at`."""
+        # Without a base, it is something that the code makes: `new Date()`, `[1, 2]` or a text.
+        if (base := self.find_base(at)) is None:
+            return
+        start, end, place, is_optional = self.tokens[base].start, self.tokens[at].end, base, False
+        while place <= at:
+            is_optional = is_optional or self.text(place) == "?."
+            place = max(place, self.pairs.get(place, 0)) + 1
+        if not is_optional:
+            self.region.looks.append((start, end, name, is_lookup, ""))
+            return
+        path = self.tokens[base:at + 1]
+        # A second run of this path must do nothing more.
+        if self.text(base - 1) == "delete" or any(token.text == "(" or token.text in ASSIGNS or "\n" in token.text for token in path):
+            return
+        while self.text(place) in (".", "?.", "(", "["):
+            place = self.pairs.get(place, place + (self.text(place + 1) not in ("(", "["))) + 1
+        self.region.looks.append((start, self.tokens[place - 1].end, name, is_lookup, " ".join(token.text for token in path)))
+
     def note(self, at, name, is_lookup=False):
         """The code uses `name` of what ends at `at`. For -1, that is the object that the code belongs to."""
         region, holder = self.region, self.text(at)
         if at >= 0 and (self.is_local(at) or self.is_member(at) or self.tokens[at].kind != "word" or holder not in self.doc.ids and not holder[0].isupper()):
-            # Without a base, it is something that the code makes: `new Date()`, `[1, 2]` or a text.
-            if (base := self.find_base(at)) is not None:
-                region.looks.append((self.tokens[base].start, self.tokens[at].end, name, is_lookup))
+            self.look(at, name, is_lookup)
         elif at < 0 or holder not in CONSTANT:
             region.names[holder if at >= 0 else ""].add(name)
 
@@ -234,8 +255,10 @@ class Reader:
                 region.has_effect = True
             elif name == "[" and at and self.tokens[at - 1].ends_expression and self.text(at + 1) not in ("0", "]"):
                 # `item[name]`
-                if not self.is_own(at - 1) and self.find_base(at - 1) is not None:
-                    region.looks.append((self.tokens[self.find_base(at - 1)].start, self.tokens[at - 1].end, "*", True))
+                if not self.is_own(at - 1):
+                    self.look(at - 1, "*", True)
+                    if self.text(self.pairs.get(at, at) + 1) in ASSIGNS:
+                        self.look(at - 1, "=*", False)
             return
         if token.kind != "word" or token.start in self.doc.labels:
             return
@@ -255,6 +278,14 @@ class Reader:
         # A function that an object holds comes from code that names it.
         if is_script or not is_member and not region.node or is_member and self.text(holder)[:1].isupper():
             region.script_reads.add(name)
+        if name == "assign" and self.text(holder) == "Object" and is_call:
+            # `Object.assign(item, { width: 5 })`
+            end = at + 2
+            while end < self.pairs.get(at + 1, 0) and self.text(end) != ",":
+                end = self.pairs.get(end, end) + 1
+            if not self.is_own(end - 1):
+                self.note(end - 1, "=*")
+                region.has_effect = True
         # The app can have a function with the name of one of Qt: `Qt.size()` is not `size()`.
         if is_call and is_member and (self.is_own(holder) or self.text(holder) in CONSTANT and name in PURE and not self.is_local(holder)):
             return
@@ -265,7 +296,7 @@ class Reader:
             if name in LOOKUPS and (is_member or region.node):
                 self.note(holder, self.read_lookup(at), True)
                 if name.startswith("map") and self.tokens[at + 2].kind == "word" and self.text(at + 2) != "null" and self.text(at + 3) in (",", ")"):
-                    region.looks.append((self.tokens[at + 2].start, self.tokens[at + 2].end, "@", True))
+                    self.look(at + 2, "@", True)
             elif name in CHANGERS:
                 region.has_effect = True
             elif name not in PURE and before != "new" and self.text(holder) not in CONSTANT | {"console"} and region.node:
@@ -279,7 +310,7 @@ class Reader:
             for used in [name] * reads + [f"={name}"] * sets:
                 self.note(holder, used)
         elif name not in GLOBALS:
-            region.names[""].add(name)
+            region.names[""] |= {name, f"={name}"} if after in ASSIGNS or before in ("++", "--") else {name}
 
     def read_lookup(self, at):
         """What the answer depends on: the place on the screen, the rows of a `Repeater`, or the whole object."""
@@ -330,7 +361,7 @@ class Traces:
     """What the preview must hear from the code of all the files of a version."""
 
     def __init__(self, docs):
-        self.homes = {region: doc for doc in docs.values() for region in list_regions(doc)}
+        self.docs, self.homes = docs, {region: doc for doc in docs.values() for region in list_regions(doc)}
         regions = [*self.homes]
         # The names that a script can have from the file that imports it. An id gives an object, and `see` tells what the code uses of it.
         given, ids = {"parent", "width", "height"}, set()
@@ -368,6 +399,9 @@ class Traces:
         while new := new & self.functions.keys() - self.tracked:
             self.tracked |= new
             new = {word for name in new for part in self.functions[name] for word in part.words}
+        # The names of the properties that such code sets.
+        self.written = {name[1:] for region in regions if self.is_tracked(region)
+                        for name in (*(name for used in region.names.values() for name in used), *(look[2] for look in region.looks)) if name[0] == "="}
         # The objects with code that runs on its own.
         self.owners = {region.node for region in regions if region.node and self.runs_alone(region)}
 
@@ -377,6 +411,9 @@ class Traces:
     def does_more(self, region):
         return region.has_effect or any(name not in PURE and name not in CHANGERS and name not in LOOKUPS and name not in self.functions for name in region.calls)
 
+    def has_effect(self, region):
+        return self.does_more(region) or bool(region.calls & self.effects)
+
     def runs_alone(self, region):
         """Whether the code can run without a person, and not only for a binding."""
         if region.can_repeat and not self.does_more(region):
@@ -385,29 +422,30 @@ class Traces:
             return not region.name.startswith("Keys.") and (read_signal(region.name) not in USER_SIGNALS or read_signal(region.name) in self.calls)
         if region.kind == "script":
             return bool(region.uses & (self.lent[self.homes[region]] | self.lent_ids[self.homes[region]]))
-        return region.kind == "binding" and (self.does_more(region) or bool(region.calls & self.effects))
+        return region.kind == "binding" and self.has_effect(region)
 
     def is_tracked(self, region):
         return region.name in self.tracked if region.kind == "function" else self.runs_alone(region)
 
     def list_calls(self, file, doc, names):
         """Our calls in the code of a file, as the arguments of `Text.wrap`."""
-        ours = RUNTIME if doc.root else f"{names.script}_()"
         for region in list_regions(doc):
+            ours = find_runtime(region.node) if doc.root else f"{names.script}_()"
             if region.kind == "script" and not self.runs_alone(region):
                 continue
             if region.can_repeat and not self.does_more(region):
-                yield from wrap_start(region, f"{RUNTIME}.enterPaint({names.id(region.node)})")
+                yield from wrap_start(region, f"{ours}.enterPaint({names.id(region.node)})")
                 continue
             is_tracked = self.is_tracked(region)
-            for start, end, name, is_lookup in region.looks:
+            for start, end, name, is_lookup, path in region.looks:
                 if name.endswith("()"):
                     if self.is_known(name[:-2]):
                         continue
                     name = "*"
                 if is_tracked or is_lookup:
                     call = "write" if name[0] == "=" else "see"
-                    yield start, end, f"{ours}.{call}(", f", {json.dumps(name.lstrip('='))}, {json.dumps(names.trace(region.node, region.name))})"
+                    words = f", {json.dumps(name.lstrip('='))}, {json.dumps(names.trace(region.node, region.name))})"
+                    yield start, end, *((f"({ours}.{call}({path}{words}, ", ")") if path else (f"{ours}.{call}(", words))
             uses = self.write_uses(doc, region, names, is_tracked)
             if is_tracked or uses:
                 words = f"{ours}." + names.enter(region, uses)
@@ -422,19 +460,27 @@ class Traces:
             for name in used:
                 if name.endswith("()"):
                     name = "" if self.is_known(name[:-2]) else "*"
-                if name and (is_tracked or name in ("*", "@", "#") and self.reads_late(region)) and (holder or region.node and name not in doc.ids):
+                if name and (is_tracked or name in ("*", "@", "#") and self.reads_late(region)) and (
+                        holder or (name not in ids if region.node else name.lstrip("=") in self.lent[doc])):
                     words.add(name)
             if words and (region.node or not holder or holder in ids or holder[0].isupper()):
-                if not holder:
+                if not holder and not region.node:
+                    place = f"[{', '.join(f'typeof {name} === {UNDEFINED} ? null : {name}' for name in self.list_importers(names))}]"
+                elif not holder:
                     place = f"[{', '.join(names.id(node) for node in scope if read_type(node) not in CLOSED and read_type(node) != 'Component')}]"
                 elif region.node and holder in ids and not any(node in scope for node in list_around(doc.ids[holder]) if is_unit(node)):
                     # Outside its component, the id is not there.
                     continue
                 else:
                     # Code can ask whether a type is there.
-                    place = holder if region.node and holder in ids else f"typeof {holder} === 'undefined' ? null : {holder}"
+                    place = holder if region.node and holder in ids else f"typeof {holder} === {UNDEFINED} ? null : {holder}"
                 parts.append(f"{place}, {json.dumps(' '.join(sorted(words)))}")
         return ", ".join(parts)
+
+    def list_importers(self, names):
+        """The ids of the top objects whose names a script has."""
+        script = names.file.rpartition("/")[2]
+        return [names.of(file).id(doc.root) for file, doc in self.docs.items() if doc.root and any(script in words for words in doc.head)]
 
     def reads_late(self, region):
         return bool(region.calls & LOOKUPS)
@@ -443,6 +489,12 @@ class Traces:
 # What `runtime.js` shares, in a QML file. Qt 6.12 hides `JSON` and the other global names from a handler that runs while the first row of a view
 # is made, but not the imports of the file.
 RUNTIME = "QmlPreviewRuntime.shared"
+UNDEFINED = "'undefined'"
+
+
+def find_runtime(node):
+    """What `runtime.js` shares, at the place of an object. In an inline component, a script that the file imports is null on Qt 5.15."""
+    return f"(QmlPreviewRuntime && {RUNTIME} || JSON.qmlPreview)" if any(part.role == "component" for part in list_around(node)) else RUNTIME
 
 
 def wrap_start(region, words):

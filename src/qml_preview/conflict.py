@@ -76,8 +76,9 @@ def find_setters(doc):
 class Files:
     """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
 
-    def __init__(self, docs, read_names):
-        self.docs, self.files, self.names = docs, {}, {}
+    def __init__(self, docs, read_names, written=frozenset()):
+        # `written` has the names of the properties that code on its own sets.
+        self.docs, self.files, self.names, self.written = docs, {}, {}, written
         self.users, self.roots, self.setters, self.keys = defaultdict(list), defaultdict(list), [], set()
         for file, doc in docs.items():
             self.setters += find_setters(doc)
@@ -103,9 +104,11 @@ class Files:
 
     def list_bases(self, node):
         """The object as the file of its type writes it, and so on. Inside a component, the same type is the one of Qt."""
-        while roots := [root for root in self.roots.get(read_type(node), ()) if root is not node]:
-            yield from roots
-            node = roots[0]
+        found = [node]
+        for part in found:
+            new = [root for root in self.roots.get(read_type(part), ()) if root not in found]
+            found += new
+            yield from new
 
     def walk(self, node):
         """All the objects that come with one, also those of its types."""
@@ -130,25 +133,47 @@ class Files:
             return any(read_type(part) in PICTURE_TYPES for part in parts)
         return first in SAFE
 
-    def refuse_conflict(self, node, name, place):
+    def list_origins(self, node, name, seen):
+        """The same value in the files of its types, also where an alias there stands for it: each object, and the path."""
+        for part in [node, *self.list_bases(node)]:
+            if (part, name) in seen:
+                continue
+            seen.add((part, name))
+            yield part, name
+            first, _, rest = name.partition(".")
+            if "alias" in part.declared.get(first, ""):
+                target, path = read_alias(part, first)
+                if owner := self.docs[self.files[part]].ids.get(target):
+                    yield from self.list_origins(owner, ".".join(filter(None, (path, rest))), seen)
+
+    def list_aliases(self, node, name):
+        """The aliases of a value, in its own file and in those that use its component: each owner, the name, and the path."""
+        for user in [node, *self.list_users(node)]:
+            doc = self.docs[self.files[user]]
+            for owner in doc.nodes if user.id else ():
+                for alias, header in owner.declared.items():
+                    if "alias" in header:
+                        target, path = read_alias(owner, alias)
+                        if target == user.id and overlap(name, path):
+                            rest = name[len(path):].lstrip(".")
+                            yield owner, alias, f"{alias}.{rest}" if rest else alias
+
+    def refuse_conflict(self, node, name, place, seen=()):
         """A value that something else also sets can now have that other value."""
         users = [*self.list_users(node)]
-        for owner in [node, *users]:
-            if any((target is owner or target is None) and overlap(name, path) for target, path in self.setters):
+        for owner, own in [*((user, name) for user in users), *self.list_origins(node, name, set())]:
+            if any((target is owner or target is None) and overlap(own, path) for target, path in self.setters):
                 raise Cold(f"{name} at {place} also changes in a state, a binding or an animation")
             anchors = {path.partition(".")[2] for path in owner.values if path.startswith("anchors.")}
-            if any(needed <= anchors for needed in OWNERS.get(name, ())):
+            if any(needed <= anchors for needed in OWNERS.get(own, ())):
                 raise Cold(f"the anchors set {name} at {place}")
         if any(overlap(name, other) for user in users for other in user.values):
             raise Cold(f"{name} at {place} can have another value where the component is used")
         if is_unit(node) and name.partition(".")[0] in self.keys:
             raise Cold(f"the code that makes the object at {place} can set {name}")
-        # What an alias of the value sets.
-        doc = self.docs[self.files[node]]
-        for owner in doc.nodes if node.id else ():
-            for alias, header in owner.declared.items():
-                if "alias" in header:
-                    target, path = read_alias(owner, alias)
-                    if target == node.id and overlap(name, path):
-                        rest = name[len(path):].lstrip(".")
-                        self.refuse_conflict(owner, f"{alias}.{rest}" if rest else alias, place)
+        for owner, alias, path in self.list_aliases(node, name):
+            if (owner, alias) in seen:
+                continue
+            if alias in self.written:
+                raise Cold(f"code can set {name} at {place} through {alias}")
+            self.refuse_conflict(owner, path, place, (*seen, (owner, alias)))

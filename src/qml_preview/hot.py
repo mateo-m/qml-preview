@@ -29,10 +29,10 @@ from .trace import (
     CLOSED,
     HOLDS_COMPONENT,
     KEYWORDS,
-    RUNTIME,
     USER_SIGNALS,
     Text,
     Traces,
+    find_runtime,
     is_handler,
     is_unit,
     list_around,
@@ -76,8 +76,11 @@ class Names:
     """The names that a version of a file gets from us."""
 
     def __init__(self, file, version):
-        self.mark, self.version = f"{crc32(file.encode()):08x}", version
+        self.file, self.mark, self.version = file, f"{crc32(file.encode()):08x}", version
         self.script = f"_q{self.mark}"
+
+    def of(self, file):
+        return Names(file, self.version)
 
     def code(self, unit):
         return f"_q{self.mark}_{unit.uid}"
@@ -140,7 +143,7 @@ def add_marks(doc, file, version, traces, top=None):
             for child in node.inner if read_type(node) == "Component" else ():
                 visit(child, unit, code)
             return
-        is_top = node is top or is_unit(node)
+        is_top, runtime = node is top or is_unit(node), find_runtime(node)
         if is_top:
             unit, code = {"uids": [], "keys": []}, names.code(node)
         unit["uids"].append(node.uid)
@@ -162,15 +165,15 @@ def add_marks(doc, file, version, traces, top=None):
         if read_type(node) in ("Behavior", "Transition"):
             # After a new start, a value has no old one to move from.
             if not (enabled := node.values.get("enabled")):
-                text.wrap(node.open, None, f" enabled: {RUNTIME}.isMoving;")
+                text.wrap(node.open, None, f" enabled: {runtime}.isMoving;")
             elif not enabled.is_block and not enabled.is_statement:
-                text.wrap(enabled.start, enabled.end, f"{RUNTIME}.isMoving && (", ")")
+                text.wrap(enabled.start, enabled.end, f"{runtime}.isMoving && (", ")")
         for child in node.inner:
             visit(child, unit, code)
         if is_top:
-            text.wrap(node.open, None, f" property var {code}: {RUNTIME}.makeCodes({json.dumps(file)}, {json.dumps(unit['keys'])}, {version}, "
+            text.wrap(node.open, None, f" property var {code}: {runtime}.makeCodes({json.dumps(file)}, {json.dumps(unit['keys'])}, {version}, "
                                        "function (_qt) { return eval(_qt); });")
-            words = f"{RUNTIME}.open({names.id(node)}, {json.dumps(code)}, {json.dumps(unit['uids'])});"
+            words = f"{runtime}.open({names.id(node)}, {json.dumps(code)}, {json.dumps(unit['uids'])});"
             start = node.values.get(START)
             if not start:
                 text.wrap(node.open, None, f" {START}: {words}")
@@ -232,8 +235,19 @@ class Version:
     """All the files of an app that `syntax.py` can read, and what `trace.py` and `conflict.py` find in them."""
 
     def __init__(self, docs, read_names):
-        self.docs, self.traces, self.files = docs, Traces(docs), Files(docs, read_names)
+        self.docs, self.traces = docs, Traces(docs)
+        self.files = Files(docs, read_names, self.traces.written)
         self.regions = {(region.node or doc, region.name): region for region, doc in self.traces.homes.items()}
+
+    def refuse_outer_use(self, file, ids):
+        """A component also finds the ids of the file that uses it, and keeps what it found there."""
+        for other, doc in self.docs.items():
+            if other == file or not ids:
+                continue
+            own = doc.ids.keys() | {name for node in doc.nodes for name in (*node.declared, *node.functions)}
+            for region in list_regions(doc):
+                if used := region.uses & ids - own if doc.root else region.uses & ids & self.traces.lent_ids[doc]:
+                    raise Cold(f"{other} uses the id {min(used)} of {file}")
 
     def refuse_other_traces(self, new):
         """The open files only have our additions for the code that did more than to give a value at that time."""
@@ -254,8 +268,8 @@ class Comparison:
         self.names = Names(file, count // PARTS)
         # The jobs, and for each of them, its object and the ids that its code uses.
         self.jobs, self.uses = [], []
-        # The objects that go, also for a new one in their place.
-        self.gone = []
+        # The objects that go, also for a new one in their place, and those that come.
+        self.gone, self.made = [], []
 
     @cached_property
     def text(self):
@@ -480,6 +494,7 @@ class Comparison:
             raise Cold(f"{place} is new, and {parent.type} puts its children where it wants")
         self.refuse_running(self.now, new)
         self.refuse_outside_use(new.walk(), new)
+        self.made += new.walk()
         for node in new.walk():
             self.count += 1
             node.uid, node.part = self.count, new.uid if node is not new else self.count
@@ -618,14 +633,15 @@ class Hot:
         new = Version(self.docs | docs, self.find_names) if docs else self.now
         self.now.refuse_other_traces(new)
         changes = {name: Comparison(name, self.now, new, self.version * PARTS, self.hidden) for name in docs}
-        for change in changes.values():
+        for name, change in changes.items():
             change.compare()
             if self.is_program and any(node and "objectName" in node.values for node in [*change.gone, *(node for node, _ in change.uses)]):
                 raise Cold("the program can find the changed object by its name")
             # `evaluate` of a check sees the ids of the entry, and Qt cannot give an id to another object.
-            if name == self.entry and (lost := {node.id for node in change.gone if node.id and not any(is_unit(part) and part.parent for part in list_around(node))}
-                                       & change.new.ids.keys()):
+            gone, made = (list_wide_ids(nodes) for nodes in (change.gone, change.made))
+            if name == self.entry and (lost := gone & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
+            new.refuse_outer_use(name, gone | made)
         for name, change in changes.items():
             if name.endswith(SCRIPTS) and change.jobs:
                 refuse_worker(new.docs, name)
@@ -634,14 +650,31 @@ class Hot:
         return Update(new, {"version": self.version, "files": {name: change.jobs for name, change in changes.items() if change.jobs},
                             "pictures": pictures, "hasKeeper": has_keeper})
 
-    def describe(self, hint):
-        """What the terminal says about code that used an old value."""
-        name, _, place = hint["trace"].partition("@")
+    def describe(self, done):
+        """What the terminal says about code that used an old value, and about code that runs only because of the update."""
+        for hint in done["hints"]:
+            yield f"{self.find_code(hint['trace'])[0]} used the old {hint['name']}"
+        for trace in done["ran"]:
+            place, region = self.find_code(trace)
+            # A new object runs its startup code also after a new start.
+            if region and region.kind in ("binding", "handler") and region.name != START and self.now.traces.runs_alone(region) and self.now.traces.has_effect(region):
+                yield f"{place} ran because of the update"
+
+    def find_code(self, trace):
+        name, _, place = trace.partition("@")
         mark, _, uid = place.partition("_")
         file = next(file for file in self.docs if Names(file, 0).mark == mark)
-        node = next((node for node in self.docs[file].nodes if str(node.uid) == uid), None)
-        line = f":{self.docs[file].find_line(node.start)}" if node else ""
-        return f"{name or 'the code outside the functions'} of {file}{line} used the old {hint['name']}"
+        doc = self.docs[file]
+        node = next((node for node in doc.nodes if str(node.uid) == uid), None)
+        line = f":{doc.find_line(node.start)}" if node else ""
+        return f"{name or 'the code outside the functions'} of {file}{line}", self.now.regions.get((node or doc, name))
+
+    def find_required(self):
+        """A property of the entry that must have a value, and gets none."""
+        root = self.docs[self.entry].root if self.entry in self.docs else None
+        parts = [root, *self.now.files.list_bases(root)] if root else []
+        given = {name for part in parts for name in part.values}
+        return next((name for part in parts for name, header in part.declared.items() if "required" in header.split() and name not in given), None)
 
     def refuse_unseen(self, docs):
         """What the code of some files does, the preview cannot see."""
@@ -667,6 +700,11 @@ class Hot:
         path = self.folder / file
         lines = [line.split() for line in (path.parent / "qmldir").read_text("utf-8").splitlines()] if (path.parent / "qmldir").is_file() else []
         return {path.stem, *(words[-3] if len(words) > 2 else words[0] for words in lines if words and words[-1] == path.name)}
+
+
+def list_wide_ids(nodes):
+    """The ids that all of their file has, and not only one component in it."""
+    return {node.id for node in nodes if node.id and not any(is_unit(part) and part.parent for part in list_around(node))}
 
 
 def read_first(name, text):

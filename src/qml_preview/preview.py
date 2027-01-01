@@ -70,7 +70,7 @@ class Preview(QtCore.QObject):
         self.problem, self.files, self.opened_keeper, self.state = None, {}, b"", ""
         # What each version did: "hot update", "opened", or "opened again: " with the reason.
         self.updates = []
-        # What the last hot update tells about code that used an old value.
+        # What the last hot update tells about code that used an old value, or that ran because of it.
         self.hints = []
         self.live = Live(config, self)
         self.live.started.connect(self.show_update)
@@ -161,7 +161,8 @@ class Preview(QtCore.QObject):
             update = self.hot.plan(before, bool(self.config.keeper))
             self.hot.write(update)
             done = json.loads(self.apply(update.job))
-            self.hints = [self.hot.describe(hint) for hint in done["hints"]]
+            if not done["reason"]:
+                self.hints = [*dict.fromkeys(self.hot.describe(done))]
             return done["reason"]
         except (Cold, RuntimeError) as reason:
             return str(reason)

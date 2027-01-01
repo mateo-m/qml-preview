@@ -6,7 +6,7 @@ You change a QML file and save it. The app that is open changes at once, and kee
 
 ![A timer runs in the preview. Each save in the editor changes its card, and the time goes on. A save with a missing brace shows an error card over the app](docs/hot-reload.webp)
 
-- **It changes the open app.** The typed text, the scroll positions, the focus and the timers stay. When a change needs a new start, the terminal tells why.
+- **It changes the open app.** The typed text, the scroll positions, the focus and the timers stay. If it must make an item again, only that item starts from the beginning. When a change needs a new start, the terminal tells why.
 - **It keeps your place.** With one small file that you write, a new start opens the same page again.
 - **It shows errors over the last good version.** The card has the message, the file, the line and the code.
 - **It runs apps with C++ types.** Name the program of your app, and it gets the new QML files.

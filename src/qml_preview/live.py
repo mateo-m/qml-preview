@@ -16,7 +16,7 @@ class Sources(DefaultFilter):
 def list_files(folder, target="."):
     """The files of a folder, by their path in the app."""
     return {(Path(target) / path.relative_to(folder)).as_posix(): path
-            for path in sorted(folder.rglob("*")) if path.is_file()}
+            for path in sorted(folder.rglob("*")) if path.is_file() and ".test." not in path.name}
 
 
 class Live(QtCore.QObject):
