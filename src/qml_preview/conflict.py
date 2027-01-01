@@ -120,6 +120,8 @@ class Files:
                 for name in self.names[node]:
                     self.roots[name].append(node)
         self.setters = [setter for doc in docs.values() for setter in find_setters(doc, self.list_bases)]
+        self.deep_aliases = [(node, name, path) for doc in docs.values() for node in doc.nodes for name in node.aliases
+                             if "." in (path := read_alias(node, name)[1])]
         if "" in self.keys:
             # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
             self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
@@ -205,7 +207,9 @@ class Files:
         while todo:
             for part, path in self.list_origins(*todo.pop(), set()):
                 paths |= {path, *({"font"} & {*part.declared.get(path, "").split()})}
-                for owner, alias, outer in self.list_aliases(part, path):
+                # In `property alias title: page.heading.text`, any object can be the `heading`.
+                deep = [(owner, alias, alias) for owner, alias, target in self.deep_aliases if target.endswith(f".{path}")]
+                for owner, alias, outer in (*self.list_aliases(part, path), *deep):
                     if (owner, alias) not in seen:
                         seen.add((owner, alias))
                         todo.append((owner, outer))

@@ -127,9 +127,12 @@ def is_code(node, name):
 
 def can_bind(path):
     """Whether the code in a file with any ending can give a value a binding."""
-    data = path.read_bytes() if path.stat().st_size < 10_000_000 else b""
-    if b"binding" not in data:
+    data = path.read_bytes()
+    if b"Qt" not in data or not re.search(rb"bind|\\[ux]", data):
         return False
+    if len(data) > 10_000_000:
+        # It would take seconds to read its code.
+        return bool(re.search(rb"\bbinding\b", data))
     try:
         return any(region.bound for region in list_regions(read_script(data.decode())))
     except (Unreadable, UnicodeDecodeError):
@@ -819,8 +822,9 @@ class Hot:
     def find_names(self, file):
         """The names under which other files use the component of this one."""
         path = self.folder / file
-        lines = [line.split() for line in (path.parent / "qmldir").read_text("utf-8").splitlines()] if (path.parent / "qmldir").is_file() else []
-        return {path.stem, *(words[-3] if len(words) > 2 else words[0] for words in lines if words and words[-1] == path.name)}
+        text = (path.parent / "qmldir").read_text("utf-8") if (path.parent / "qmldir").is_file() else ""
+        lines = [re.sub(r"#.*|^\s*(internal|singleton)\s", "", line).split() for line in text.splitlines()]
+        return {path.stem, *(words[0] for words in lines if words and words[-1] == path.name)}
 
 
 def list_required(node):

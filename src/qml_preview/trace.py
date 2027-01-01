@@ -367,6 +367,9 @@ class Reader:
         if name == "Qt" and self.is_binding(at):
             region.bound.add(self.find_bound(at))
         is_member, is_call = before in (".", "?."), after == "("
+        if name == "binding" and is_member and self.text(at - 2) != "Qt":
+            # `this["Q" + "t"].binding(...)`
+            region.bound.add(("", ""))
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
             return
@@ -419,11 +422,13 @@ def find_data(docs):
 
 
 def declares_qt(doc):
-    """Whether a script has its own `Qt`, as the short names of a built package can be."""
-    words = [token.text for token in doc.tokens]
-    if "Qt" not in words or ("function", "Qt") in zip(words, words[1:], strict=False):
-        return False
-    return any(last == len(words) and words[at] in ("var", "let", "const") for at, last in find_locals(doc.tokens, pair_brackets(doc.tokens)).get("Qt", ()))
+    """Whether a script has its own `Qt`, as the short names of a built package can be: `var a = 1, Qt = 2`, outside all brackets."""
+    words, pairs, at = [token.text for token in doc.tokens], pair_brackets(doc.tokens), 0
+    while at < len(words):
+        if words[at] in ("var", "let", "const", ",") and words[at + 1:at + 3] == ["Qt", "="]:
+            return True
+        at = max(at, pairs.get(at, at)) + 1
+    return False
 
 
 def read_regions(doc):

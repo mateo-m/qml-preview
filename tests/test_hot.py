@@ -705,10 +705,14 @@ def test_an_update_keeps_a_binding_from_another_place(app, code):
         assert check.evaluate("label.text") == "next"
 
 
-@pytest.mark.parametrize("name", ["body.js", "body.JS", "body.cjs", "body.js.inc"])
-def test_an_update_keeps_a_binding_from_an_included_file(app, name):
+@pytest.mark.parametrize(("name", "code"), [
+    *((name, "var q = Qt; return q.binding(FOLLOW)") for name in ("body.js", "body.JS", "body.cjs", "body.js.inc")),
+    ("body.cjs", "return Qt.b\\u0069nding(FOLLOW)"), ("body.cjs", "return Qt['bind' + 'ing'](FOLLOW)"),
+    pytest.param("body.cjs", f"return Qt.binding(FOLLOW) //{'-' * 10_000_000}\n", id="large"),
+])
+def test_an_update_keeps_a_binding_from_an_included_file(app, name, code):
     write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }", {
-        "logic.js": f"Qt.include('{name}')", name: "function title(page) { var q = Qt; return q.binding(function() { return page.word }) }"})
+        "logic.js": f"Qt.include('{name}')", name: f"function title(page) {{ {code.replace('FOLLOW', 'function() { return page.word }')} }}"})
     app.change("app/main.qml", "Item {", 'import "logic.js" as Logic\nItem {')
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", "'old'", "'new'").startswith("opened again: ")
@@ -746,6 +750,24 @@ def test_a_plain_binding_from_code_stops_only_its_own_name(app, code):
         assert save(check, app, "main.qml", f"{name}: 5", f"{name}: 6") == f"opened again: code can give {name} a binding"
 
 
+def test_an_update_keeps_a_binding_through_an_alias_of_an_object(app):
+    if qt.version == 5:
+        pytest.skip("Qt 6 has this alias")
+    write_app(app, "Item { id: root; property string word: 'first'; property Text heading: Text { text: 'old' } property alias title: root.heading.text; "
+              "Component.onCompleted: title = Qt.binding(function() { return word }) }", {})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("title") == "first"
+        assert save(check, app, "main.qml", "'old'", "'new'") == "opened again: code can give text a binding"
+
+
+@pytest.mark.parametrize("line", ["internal Mark Badge.qml", "Mark 1.0 Badge.qml # a note", "singleton Mark 1.0 Badge.qml", "Mark 1.0 Badge.qml", "Mark Badge.qml"])
+def test_the_names_in_a_qmldir(app, line):
+    app.write("app/qmldir", f"module Parts\n{line}\n")
+    app.write("app/Badge.qml", "import QtQuick 2.15\nItem {}")
+    with open_hidden(app.folder) as check:
+        assert check.preview.hot.find_names("Badge.qml") == {"Badge", "Mark"}
+
+
 @pytest.mark.parametrize("name", ["tool.mjs", "tool.js"])
 def test_a_script_with_its_own_qt_gives_no_binding(app, name):
     export = "export " if name.endswith("mjs") else ""
@@ -758,6 +780,8 @@ def test_a_script_with_its_own_qt_gives_no_binding(app, name):
 
 
 @pytest.mark.parametrize("code", ["function title(page) { { let Qt = 1 } return Qt.binding(function() { return page.word }) }",
+                                  "for (let Qt of [1]) {} function title(page) { return Qt.binding(function() { return page.word }) }",
+                                  "var count = 1\ncount++, Qt.callLater(Date)\nfunction title(page) { return Qt.binding(function() { return page.word }) }",
                                   "function title(page) { var q = Qt; function other() { var Qt = 1 } return q.binding(function() { return page.word }) }"])
 def test_a_qt_in_a_part_of_a_script_hides_no_binding(app, code):
     write_app(app, "Item { id: root; property string word: 'first'; Text { id: label; text: 'old' } Component.onCompleted: label.text = Logic.title(root) }",
