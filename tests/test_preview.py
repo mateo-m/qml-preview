@@ -1,8 +1,11 @@
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+from qml_preview import qt
 from qml_preview.check import open_hidden
 from qml_preview.qt import QtCore, QtGui
 
@@ -180,6 +183,30 @@ def test_a_changed_picture_replaces_the_old_one(app, name, more):
         make_dot(picture, "#0000ff")
         check.wait_until(lambda: check.updates[-1] == "hot update", "No update")
         check.wait_until(lambda: read_corner(check) == "#0000ff", "The old picture stays", 5)
+
+
+def test_a_changed_picture_for_a_dense_screen_replaces_the_old_one(app):
+    """Qt reads the scale of the screen when it starts, thus this needs its own process."""
+    picture = app.folder / "app/dot@2x.png"
+    for name in ("dot.png", "dot@2x.png"):
+        make_dot(app.folder / "app" / name, "#ff0000")
+    app.write("app/main.qml", 'import QtQuick 2.15\nItem { Image { source: "dot.png"; width: 32; height: 32 } }\n')
+    app.configure(keeper=None)
+    code = f"""
+import sys
+sys.path[:0] = {[str(Path(__file__).parent)]!r}
+from qml_preview import qt
+qt.choose({qt.version})
+from qml_preview.check import open_hidden
+from test_preview import make_dot, read_corner
+with open_hidden({str(app.folder)!r}) as check:
+    print(read_corner(check))
+    make_dot({str(picture)!r}, "#0000ff")
+    check.wait_until(lambda: check.updates[-1] == "hot update", "No update")
+    print(read_corner(check))
+"""
+    done = subprocess.run([sys.executable, "-c", code], env=os.environ | {"QT_SCALE_FACTOR": "2"}, capture_output=True, text=True, timeout=60)
+    assert [line for line in done.stdout.splitlines() if line.startswith("#")] == ["#ff0000", "#0000ff"], done.stderr
 
 
 def make_dot(file, color):

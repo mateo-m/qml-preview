@@ -38,7 +38,7 @@ def overlap(name, other):
 
 def read_alias(node, name):
     """The id and the path that an alias stands for."""
-    target, _, path = re.sub(r"\s", "", node.values[name].text).partition(".")
+    target, _, path = re.sub(r"/\*.*?\*/|//[^\n]*|\s", "", node.values[name].text, flags=re.DOTALL).partition(".")
     return target, path
 
 
@@ -54,7 +54,7 @@ def find_setters(doc):
     """What the states, bindings and animations of a file set: the object, or None for one that we do not know, and the path."""
     for node in doc.nodes:
         kind = read_type(node)
-        if kind in ("PropertyChanges", "AnchorChanges", "Binding"):
+        if kind in ("PropertyChanges", "AnchorChanges", "Binding") and not node.on:
             target = doc.ids.get(node.values["target"].text) if "target" in node.values else None
             paths = [*list_text(node, "property")] if kind == "Binding" else []
             for name in node.values:

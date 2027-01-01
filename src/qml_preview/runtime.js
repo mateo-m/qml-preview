@@ -61,8 +61,15 @@ function press(page, key) {
 
 function keep(page, url, problem) {
 	shared.keeper = create(url, findScreen(page), { app: page });
-	if (!isItem(shared.keeper) || !shared.keeper.restored || !shared.keeper.restored.connect) throw problem;
-	shared.keeper.restored.connect(function () { shared.isRestored = true; });
+	// Only a call shows whether it is a signal without parameters.
+	try {
+		shared.keeper.restored.connect(function () { shared.isRestored = true; });
+		shared.keeper.restored();
+	} catch (error) {
+		throw problem;
+	}
+	if (!isItem(shared.keeper) || !shared.isRestored) throw problem;
+	shared.isRestored = false;
 }
 
 function askKeeper(name, value) {
@@ -409,7 +416,7 @@ function listRows(view) {
 }
 
 function holdsWork(item) {
-	return item.activeFocus || "cursorPosition" in item && !item.readOnly && item.text !== "" || item.contentX > 0 || item.contentY > 0
+	return item.activeFocus || "cursorPosition" in item && !item.readOnly || item.contentX > 0 || item.contentY > 0
 		|| Array.prototype.some.call(item.resources, function (part) { return part.running === true; }) || Array.prototype.some.call(item.children, holdsWork);
 }
 
@@ -479,11 +486,11 @@ function change(page, owners, all) {
 			owners.forEach(function (owner) {
 				if (update.version <= owner.version) return;
 				(update.files[owner.file] || []).forEach(function (job) {
-					if (isFor(owner, job)) work.push({ order: job.do === "set" ? 1 : job.do === "make" ? 2 : 0, run: jobs[job.do](owner, job, update) });
+					if (isFor(owner, job)) work.push({ order: job.do === "set" ? 2 : job.do === "make" ? 1 : 0, run: jobs[job.do](owner, job, update) });
 				});
 			});
 		});
-		// A new value can call a new function.
+		// A new value can call a new function, and it can also reach what the app saves. Qt can refuse a new part, thus the parts come first.
 		work.sort(function (a, b) { return a.order - b.order; }).forEach(function (job) { job.run(); });
 		owners.forEach(function (owner) { owner.version = all[all.length - 1].version; });
 		runBindings();
@@ -516,10 +523,10 @@ function lookAt(page, each) {
 	})(findScreen(page));
 }
 
-// Without the ending and in small letters, because Qt also finds `dot.png` for `dot`, and on some systems for `DOT.PNG`.
+// Without the ending and in small letters, because Qt also finds `dot.png` and `dot@2x.png` for `dot`, and on some systems for `DOT.PNG`.
 // Two pictures with one name are both read, which is only more work.
 function readStem(path) {
-	return path.slice(path.lastIndexOf("/") + 1).replace(/\.\w+$/, "").toLowerCase();
+	return path.slice(path.lastIndexOf("/") + 1).replace(/(@\dx)?(\.\w+)?$/, "").toLowerCase();
 }
 
 function readPath(address) {
