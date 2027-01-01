@@ -997,6 +997,79 @@ def test_a_user_gives_a_value_through_two_aliases(app):
         assert check.evaluate("children[0].big") == before == 28
 
 
+STRUCTURE = "color: 'white'", "property int price: 1; color: 'gold'"
+
+
+@pytest.mark.parametrize("way", [
+    "property alias destination: changes.target; destination: pane.item; states: State { PropertyChanges { id: changes; text: root.word } }",
+    "Component.onCompleted: changes.target = pane.item\nstates: State { when: pane.item; PropertyChanges { id: changes; text: root.word } }",
+    "Binding { target: changes; property: 'target'; value: pane.item } Binding { id: changes; property: 'text'; value: root.word }",
+    "Binding { id: changes; property: 'text'; value: root.word; Binding on target { value: pane.item } }",
+    "Binding { id: changes; property: 'text'; value: root.word; Component.onCompleted: target = pane.item }",
+    "Binding { id: changes; property: 'text'; value: root.word; Component.onCompleted: changes['tar\\x67et'] = pane.item }"])
+def test_a_state_can_get_its_target_in_any_way(app, way):
+    write_app(app, f"Item {{ id: root; property string word: 'first'\nLoader {{ id: pane; sourceComponent: Text {{ text: 'old'; color: 'white' }} }}\n{way} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", *STRUCTURE) == "opened again: main.qml:3 declares other properties, signals or components"
+
+
+@pytest.mark.parametrize("line", ["states: State { ParentChange { target: title; parent: pane.item } }", "states: State { AnchorChanges { target: title; anchors.left: pane.item.left } }"])
+def test_a_state_can_hold_an_item_in_its_other_values(app, line):
+    write_app(app, f"Item {{ Text {{ id: title }}\nLoader {{ id: pane; sourceComponent: Text {{ text: 'old'; color: 'white' }} }}\n{line} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", *STRUCTURE).startswith("opened again: ")
+
+
+def test_a_target_that_cannot_hold_a_changed_item(app):
+    write_app(app, "Item { Text { id: title; text: 'a' } Column { Text { text: 'old'; color: 'white' } }\n"
+              "states: State { AnchorChanges { target: title; anchors.left: parent.left } }\nConnections { target: title.parent; function onWidthChanged() {} } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", *STRUCTURE) == HOT
+
+
+@pytest.mark.skipif("qt.version == 5", reason="Qt 6 has this syntax")
+@pytest.mark.parametrize("change", ["PropertyChanges { label.text: root.word }", "PropertyChanges { label { text: root.word } }"])
+def test_a_state_names_its_object_before_the_point(app, change):
+    write_app(app, f"Item {{ id: root; property string word: 'first'\nText {{ id: label; text: 'old'; color: 'white' }}\nstates: State {{ when: true; {change} }} }}", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", *STRUCTURE).startswith("opened again: ")
+        check.evaluate("word = 'next'")
+        assert check.read_texts() == ["next"]
+
+
+def test_a_value_that_a_state_sets_never_makes_the_item_again(app):
+    write_app(app, "Item { Rectangle { id: badge } Column { TextInput { color: 'white' } }\nstates: State { PropertyChanges { target: badge; color: 'red' } } }", {})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'white'", "'gold'").endswith("also changes in a state, a binding or an animation")
+
+
+@pytest.mark.parametrize("header", ["property Text", "readonly property Text"])
+def test_a_value_in_an_object_of_a_property(app, header):
+    write_app(app, "Item { id: root; property string word: 'first'\nCard { id: card; heading.text: 'old' }\n"
+              "Component.onCompleted: card.caption = Qt.binding(function() { return root.word }) }",
+              {"Card.qml": f"import QtQuick 2.15\nItem {{ id: panel; property alias caption: label.text; {header} heading: Text {{ id: label; parent: panel }} }}"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == "opened again: heading at main.qml:3 can be any object"
+        assert check.read_texts() == ["first"]
+
+
+def test_a_value_in_a_font_of_a_property(app):
+    write_app(app, "Item { Card { big.bold: true; small.bold: true } }", {"Card.qml": "import QtQuick 2.15\nText { id: label; property font big; property alias small: label.font }"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "big.bold: true", "big.bold: false") == HOT
+        assert save(check, app, "main.qml", "small.bold: true", "small.bold: false") == HOT
+
+
+def test_two_components_with_one_name(app):
+    write_app(app, "Item { Card { title: 'old' } }", {
+        "cards/Card.qml": "import QtQuick 2.15\nimport '../parts' as Base\nItem { property alias title: body.title; Base.Card { id: body } }",
+        "parts/Card.qml": "import QtQuick 2.15\nText { property alias title: label.text; id: label }"})
+    app.change("app/main.qml", "Item {", "import 'cards'\nItem {")
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "'old'", "'new'") == HOT
+        assert check.read_texts() == ["new"]
+
+
 @pytest.mark.parametrize("end", ["\n", "\r\n", "\r", "\u2028", "\u2029"])
 def test_a_text_can_go_on_in_the_next_line(end):
     assert read_escapes(f"bin\\{end}ding") == "binding"

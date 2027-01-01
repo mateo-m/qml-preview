@@ -2,11 +2,15 @@
 import re
 from collections import defaultdict
 
-from .trace import is_unit, list_around, list_regions, read_type
+from .trace import is_unit, list_around, list_regions, read_escapes, read_type
 
 
 class Cold(Exception):
     """Why a change needs a new start of the app."""
+
+
+class Conflict(Cold):
+    """Something else sets the changed value. It can know the object, thus a new object in its place is no answer."""
 
 
 # The values of Qt that can change at any time, and are then as if they always were so. Each other one can do more.
@@ -98,20 +102,27 @@ def find_setters(doc, list_bases):
 
 
 def is_held(doc, names, list_bases):
-    """Whether a state, a binding or an animation of a file changes an object that it does not name with its id, such as `pane.item` or
-    `row.children[0]`. With a new object in that place, it can still change the old one. `names` has the properties of the app, which can hold any object."""
+    """Whether a state, a binding or an animation of a file can change an object that it does not name with its id, such as `pane.item`. With a new
+    object in that place, it can still change the old one. `names` has the properties of the app, which can hold any object."""
+    ids, plain = doc.ids.keys() - names, 0
     for node in doc.nodes:
         kinds = {read_type(part) for part in (node, *list_bases(node))}
-        if any(re.search("Anim|Action$|Changes$|^ParentChange$|^Binding$", kind) for kind in kinds):
-            holders = " ".join(node.values[name].text for name in ("parent", "target", "targets") if name in node.values)
-            if any(name not in doc.ids or name in names for name in re.findall(r"[^\s,\[\]]+", holders)):
+        for name in node.values.keys() & {"target", "targets"}:
+            plain += 1
+            if kinds != {"Connections"} and not set(re.findall(r"[^\s,\[\]]+", node.values[name].text)) <= ids | {"null"}:
                 return True
-            # `PropertyChanges { target: card; contentItem.text: "x" }`, and `pane.item.text: "x"` of Qt 6.
-            paths = [*node.values] if kinds & {"PropertyChanges", "Binding"} else []
-            paths += list_text(node, "property", "properties")
-            if any(True for path in paths for _ in list_tails(path.partition(".")[2] if path.partition(".")[0] in doc.ids.keys() - names else path, names)):
+        if "AnchorChanges" in kinds and any(name.startswith("anchors.") and value.text != "undefined" and not (
+                re.fullmatch(r"\w+\.\w+", value.text) and value.text.partition(".")[0] in ids | {"parent"}) for name, value in node.values.items()):
+            return True
+        # `PropertyChanges { target: card; contentItem.text: "x" }`, and `pane.item.text: "x"` of Qt 6.
+        for path in [*(node.values if kinds & {"PropertyChanges", "Binding"} else ()), *list_text(node, "property", "properties")]:
+            first, _, rest = path.partition(".")
+            if not path or any(True for _ in list_tails(rest if first in ids else path, names)):
                 return True
-    return any({"target", "targets"} & (region.sets | region.gives) for region in list_regions(doc))
+    # Each other use of these words can give a state another object, such as `changes.target = pane.item`, and nothing tells which one.
+    words = [token.text for token in doc.tokens if token.kind != "text"]
+    return words.count("target") + words.count("targets") > plain or bool({"ParentChange", "\\"} & {*words}) or any(
+        re.search(r"\b(?:targets?|ParentChange|AnchorChanges|PropertyChanges|Binding)\b", read_escapes(token.text)) for token in doc.tokens if token.kind == "text")
 
 
 class Files:
@@ -174,18 +185,26 @@ class Files:
                     yield part
                     todo += [root for root in self.roots.get(read_type(part), ()) if root not in seen]
 
-    def is_safe(self, node, name):
-        first, parts = name.partition(".")[0], [node, *self.list_users(node), *self.list_bases(node)]
-        for part in parts:
-            if first in part.declared:
-                if "alias" not in part.declared[first]:
-                    return True
-                target, path = read_alias(part, first)
-                owner = self.docs[self.files[part]].ids.get(target)
-                return bool(owner and path) and self.is_safe(owner, path)
-        if first == "source":
-            return any(read_type(part) in PICTURE_TYPES for part in parts)
-        return first in SAFE
+    def refuse_unsafe(self, node, name, place, seen=()):
+        """A value that does more than to change what a person sees, or that is in an object which nothing tells."""
+        if (node, name) in seen:
+            raise Cold(f"more than one file can be the {node.type} at {place}")
+        (first, _, rest), parts = name.partition("."), [node, *self.list_users(node), *self.list_bases(node)]
+        is_safe = first in SAFE if first != "source" else any(read_type(part) in PICTURE_TYPES for part in parts)
+        if part := next((part for part in parts if first in part.declared), None):
+            kind = part.declared[first].split()[-1]
+            if kind != "alias":
+                # `property font big` has values in it, and `property Text heading` has an object.
+                if rest and (kind == "var" or not kind.islower()):
+                    raise Cold(f"{first} at {place} can be any object")
+                return
+            target, path = read_alias(part, first)
+            owner = self.docs[self.files[part]].ids.get(target)
+            is_safe = bool(owner and path)
+            if is_safe:
+                self.refuse_unsafe(owner, ".".join(filter(None, (path, rest))), place, (*seen, (node, name)))
+        if not is_safe:
+            raise Cold(f"{name} at {place} does more than to change what a person sees")
 
     def can_resize(self, node, name):
         """Whether a value of an object can change a size. A property of the app itself only does so through a binding."""

@@ -348,7 +348,9 @@ class Parser:
                     self.take(":")
                     node.components[name] = self.add(node, self.read_object(), "component")
                     continue
-            self.labels.add(self.tokens[self.at].start if self.at < len(self.tokens) else 0)
+            if after not in (".", "{") or word[:1].isupper():
+                # `label.text: "x"` and `label { text: "x" }` can use the id `label`.
+                self.labels.add(self.tokens[first].start if first < len(self.tokens) else 0)
             path = self.take_path()
             if self.peek() == ":":
                 self.take()

@@ -25,7 +25,7 @@ from shutil import copyfile, rmtree
 from urllib.parse import unquote
 from zlib import crc32
 
-from .conflict import Cold, Files, is_given, overlap
+from .conflict import Cold, Conflict, Files, is_given, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -268,8 +268,10 @@ class Version:
             if other == file or not ids:
                 continue
             own = doc.ids.keys() | {name for node in doc.nodes for name in (*node.declared, *node.functions)}
-            for region in list_regions(doc):
-                if used := region.uses & ids - own if doc.root else region.uses & ids & self.traces.lent_ids[doc]:
+            # `PropertyChanges { label.text: "x" }` of Qt 6.
+            heads = {name.partition(".")[0] for node in doc.nodes for name in node.values if "." in name}
+            for uses in (heads, *(region.uses for region in list_regions(doc))):
+                if used := uses & ids - own if doc.root else uses & ids & self.traces.lent_ids[doc]:
                     raise Cold(f"{other} uses the id {min(used)} of {file}")
 
     def refuse_other_traces(self, new):
@@ -415,6 +417,8 @@ class Comparison:
         count = len(self.jobs)
         try:
             self.pair(old, new)
+        except Conflict:
+            raise
         except Cold as reason:
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
@@ -479,14 +483,13 @@ class Comparison:
 
     def refuse_conflict(self, node, name, is_there, place):
         files = self.now.files
-        if not files.is_safe(node, name):
-            raise Cold(f"{place} does more than to change what a person sees")
+        files.refuse_unsafe(node, name, self.find_place(node))
         files.refuse_conflict(node, name, self.find_place(node))
         paths = files.find_paths(node, name)
         if is_given(paths, self.bound):
             raise Cold(f"code can give {name} a binding")
         if any(overlap(path, other) for path in paths for other in files.setters):
-            raise Cold(f"{place} also changes in a state, a binding or an animation")
+            raise Conflict(f"{place} also changes in a state, a binding or an animation")
         self.paths |= paths
         if not is_there and any(overlap(name, other) for base in files.list_bases(node) for other in base.values):
             raise Cold(f"{place} can also have a value in {node.type}")
