@@ -260,7 +260,7 @@ class Version:
 
     def __init__(self, docs, read_names):
         self.docs, self.traces = docs, Traces(docs)
-        self.files = Files(docs, read_names, self.traces.data)
+        self.files = Files(docs, read_names)
         self.regions = {(region.node or doc, region.name): region for region, doc in self.traces.homes.items()}
 
     def refuse_outer_use(self, file, ids):
@@ -778,7 +778,7 @@ class Hot:
             if name == self.entry and (lost := list_wide_ids(change.gone) & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, {node.id for node in (*change.gone, *change.made) if node.id})
-        if is_given(self.paths, new.traces.bound - self.now.traces.bound | new.files.keys - self.now.files.keys):
+        if is_given(self.paths, new.traces.bound - self.now.traces.bound | new.files.given - self.now.files.given):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.
         if any(change.bound and change.gone for change in changes.values()) and any(change.made for change in changes.values()):

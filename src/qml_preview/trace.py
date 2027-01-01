@@ -36,7 +36,7 @@ CHANGERS = {"add", "clear", "delete", "fill", "pop", "push", "reverse", "set", "
 # These only read.
 LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", "indexAt", "itemAt", "itemAtIndex", "mapFromGlobal", "mapFromItem",
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
-# These take the first values of a new object: `createObject(parent, { width: 5 })`.
+# Code cannot give the first values of a new object without one of these words: `createObject(parent, { width: 5 })`.
 CREATORS = {"createObject", "incubateObject", "push", "pushItem", "pushItems", "replace", "replaceCurrentItem", "setInitialProperties", "setSource"}
 # Numbers that Qt gives.
 NUMBERS = {"count", "currentIndex", "index", "length"}
@@ -100,8 +100,6 @@ class Region:
     keys: set = field(default_factory=set)
     # The members that it gives a value: `values.width = 5`.
     sets: set = field(default_factory=set)
-    # The names of the first values that it gives to new objects, with "" for those that it does not name itself, each after the name of what makes it.
-    gives: set = field(default_factory=set)
     # The names that it gives a binding, each after the id of its object or "": `card.title = Qt.binding(...)`. Both are "" for one that it does not tell.
     bound: set = field(default_factory=set)
     # How each value starts that it gives to a name.
@@ -189,6 +187,12 @@ class Reader:
         if "binding" in self.params:
             # `function show(text = Qt.binding(...))`
             region.bound.add(("", ""))
+        if "=" in params:
+            # `function show(options = { title: load() })`
+            region.words |= self.params
+            region.keys |= self.params
+            region.calls |= self.params
+            region.has_effect = "(" in params
         self.words = {token.text for token in self.tokens}
         for at in range(len(self.tokens)):
             self.read(at)
@@ -225,12 +229,8 @@ class Reader:
 
     def is_text_change(self, at):
         """Whether the arguments in the brackets at `at` are those of the `replace` of a text, and not of a `StackView`."""
-        if self.text(at + 1).startswith("/"):
-            return True
-        end = at + 1
-        while end < self.pairs.get(at, 0) and self.text(end) != ",":
-            end = self.pairs.get(end, end) + 1
-        return self.text(end) == "," and self.text(end + 1)[:1] in ('"', "'", "`")
+        parts = [*self.split(at)]
+        return len(parts) == 2 and (self.text(parts[0]).startswith("/") or self.text(parts[1])[:1] in ('"', "'", "`"))
 
     def is_number(self, at, end):
         """Whether the code there gives a number. A list has only its items under one."""
@@ -286,40 +286,6 @@ class Reader:
         while at < len(self.tokens) and self.text(at) not in (",", ")", "]", "}"):
             at = self.pairs.get(at, at) + 1
         return at
-
-    def is_simple(self, at, end):
-        """Whether a part can only be a text, a number, a function, an object of the file or nothing."""
-        return end == at + 1 and (self.tokens[at].kind != "word" or self.text(at) in ("false", "null", "true", "undefined")
-                                 or self.text(at) in self.doc.ids and not self.is_local(at)) or (
-            self.text(at) == "StackView" and end == at + 3 or self.text(at) == "function" and self.text(end - 1) == "}" or self.text(self.pairs.get(at, at) + 1) == "=>")
-
-    def list_given(self, name, at):
-        """The names of the first values in a call of one of `CREATORS`, with its bracket at `at`."""
-        parts = [*self.split(at)]
-        if name in ("push", "pushItem", "pushItems", "replace", "replaceCurrentItem"):
-            first, parts = parts[:1], parts[1:]
-            for page in first:
-                is_whole = self.pairs.get(page) == self.find_end(page) - 1
-                if is_whole and self.text(page) == "[":
-                    # `push([page, { width: 5 }])`
-                    parts += [*self.split(page)][1:]
-                elif not (is_whole and self.text(page) == "{" and "properties" not in map(self.text, self.split(page)) or self.is_simple(page, self.find_end(page))):
-                    # Other code can make the list, as in `push(isNew ? [page, { width: 5 }] : other)`.
-                    yield ""
-        else:
-            parts = parts[:1] if name == "setInitialProperties" else parts[1:2]
-        for part in parts:
-            end = self.find_end(part)
-            while self.text(part) == "(" and self.pairs.get(part) == end - 1:
-                part, end = part + 1, end - 1
-            if self.text(part) != "{" or self.pairs.get(part) != end - 1:
-                if not self.is_simple(part, end):
-                    yield ""
-                continue
-            for key in self.split(part):
-                word = self.text(key)
-                # `{ [name]: 5 }` and `{ ...values }` do not name it.
-                yield "" if word[0] in "[." or "\\" in word else word.strip("\"'").partition(".")[0]
 
     def starts_statement(self, at):
         if not at:
@@ -386,10 +352,13 @@ class Reader:
             # `this["text"]`
             region.words.add(name[1:-1])
         if token.kind == "text" and after == ":" and before in ("{", ","):
-            region.keys.add(name[1:-1])
+            region.keys.add(read_escapes(name[1:-1]))
         if token.kind != "word" or token.start in self.doc.labels:
             return
         region.words.add(name)
+        if before == "get" and after == "(":
+            # `{ get title() { ... } }`
+            region.keys.add(name)
         if name in KEYWORDS:
             return
         if name == "binding":
@@ -399,9 +368,6 @@ class Reader:
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
             return
-        if name in CREATORS and not is_call:
-            # `const make = page.createObject`
-            region.gives.add(("", ""))
         if not is_member and self.is_local(at):
             return
         if not is_member:
@@ -421,10 +387,6 @@ class Reader:
         if name == "replace" and is_member and self.is_text_change(at + 1):
             return
         region.calls.add(name)
-        if name in CREATORS:
-            # Only `rows.push(row)` tells that it can be a list.
-            maker = self.text(holder) if is_member and (self.is_member(holder) or not self.is_local(holder)) else ""
-            region.gives |= {(maker, key) for key in self.list_given(name, at + 1)}
         if name == "eval":
             region.lookups.add("")
             region.finds.add("")

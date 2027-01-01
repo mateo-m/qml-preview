@@ -1,8 +1,9 @@
 """Find what else can set a value: Qt itself, the users of a component, a state, a binding or an animation."""
 import re
 from collections import defaultdict
+from posixpath import basename, splitext
 
-from .trace import is_unit, list_around, list_regions, read_escapes, read_type
+from .trace import CREATORS, is_unit, list_around, list_regions, read_escapes, read_type
 
 
 class Cold(Exception):
@@ -134,15 +135,12 @@ def is_held(doc, names, list_bases):
 
 
 class Files:
-    """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component, and
-    `data` has the names that only have lists and plain objects."""
+    """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
 
-    def __init__(self, docs, read_names, data):
+    def __init__(self, docs, read_names):
         self.docs, self.files, self.names = docs, {}, {}
-        self.users, self.roots, self.keys = defaultdict(list), defaultdict(list), set()
+        self.users, self.roots = defaultdict(list), defaultdict(list)
         for file, doc in docs.items():
-            for region in list_regions(doc):
-                self.keys |= {key for maker, key in region.gives if maker not in data}
             for node in doc.nodes:
                 self.files[node] = file
                 self.users[read_type(node)].append(node)
@@ -161,11 +159,29 @@ class Files:
         # Whether something can change an object, and keep the old one when a new one takes its place.
         self.is_held = any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
-        if "" in self.keys:
-            # Something else makes these values, and it can be any code of the app. A text can be the name in `{ [name]: 5 }`.
-            self.keys |= {name for doc in docs.values() for region in list_regions(doc) for name in region.keys | region.sets}
-            # It can also be in `JSON.parse('{"name":5}')`.
-            self.keys |= {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"\w+", token.text)}
+        self.keys, self.roles, self.made = self.read_first_values(nodes, declared)
+        self.given = self.keys.union(self.roles, *(node.declared for node in self.made))
+
+    def read_first_values(self, nodes, declared):
+        """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
+        objects that code can make. The values can come from anywhere, as in `push("Card.qml", rows[at])`, and nothing tells from where."""
+        regions = [region for doc in self.docs.values() for region in list_regions(doc)]
+        texts = {word for doc in self.docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
+        if not CREATORS & texts.union(*(region.words for region in regions)):
+            return set(), set(), set()
+        roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
+        made = {node for node in nodes if is_unit(node) and (
+            read_type(node.parent) == "Component" or any(node in value.nodes for name, value in node.parent.values.items() if name in declared)
+            if node.parent else splitext(basename(self.files[node]))[0] in texts)}
+        return texts.union(*(region.keys | region.sets for region in regions)), roles, made.union(*map(self.list_bases, made))
+
+    def is_data(self, node):
+        return any(read_type(part) in ("ListElement", "QtObject") for part in (node, *self.list_bases(node)))
+
+    def can_make(self, node, name):
+        """Whether code can make an object with a first value of this name. A server can also give the name of a property of the app."""
+        return name in self.keys or name in self.roles and not self.is_data(node) or node in self.made and any(
+            name in part.declared for part in (node, *self.list_bases(node)))
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""
@@ -297,7 +313,7 @@ class Files:
                 raise Cold(f"the anchors set {name} at {place}")
         if any(overlap(name, other) for user in users for other in user.values):
             raise Cold(f"{name} at {place} can have another value where the component is used")
-        if not seen and any(is_own and is_unit(part) and path.partition(".")[0] in self.keys for part, path, is_own in self.find_places(node, name)):
+        if not seen and any(is_own and is_unit(part) and self.can_make(part, path.partition(".")[0]) for part, path, is_own in self.find_places(node, name)):
             raise Cold(f"the code that makes the object at {place} can set {name}")
         if seen and any(overlap(name, other) for other in node.values):
             raise Cold(f"{name} at {place} also gets a value through an alias")
