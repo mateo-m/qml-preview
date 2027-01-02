@@ -11,7 +11,7 @@ from time import perf_counter, strftime
 
 from .hot import Cold, Hot, drop_empty
 from .live import Live
-from .problem import Broken, describe
+from .problem import Broken, describe, read_lines
 from .qt import QtCore
 
 # In the message of an update that failed in a component that came late.
@@ -64,8 +64,12 @@ def write_version(files, folder):
 
 def read_start(path, line, column):
     """The text of a line before a column."""
-    lines = path.read_text("utf-8", "replace").splitlines() if path.is_file() else []
+    lines = read_lines(path)
     return lines[line - 1][:column] if 0 < line <= len(lines) else ""
+
+
+def read_problem(error):
+    return error.problem if isinstance(error, Broken) else describe(str(error))
 
 
 class Preview(QtCore.QObject):
@@ -104,7 +108,7 @@ class Preview(QtCore.QObject):
         if (self.folder / self.config.entry).is_file():
             try:
                 self.open()
-            except Broken:
+            except (Broken, OSError):
                 # The version of now follows, and its own errors get a card.
                 pass
         self.live.start()
@@ -162,23 +166,25 @@ class Preview(QtCore.QObject):
                         done = f"opened again: {reason}" if reason else "hot update"
                     if done != "hot update":
                         self.open()
-                except Broken:
+                except (Broken, OSError) as error:
+                    # Another program, such as a virus scanner, can keep one of our copies for itself.
+                    self.is_torn = self.is_torn or isinstance(error, OSError)
                     put_back(self.folder, before)
                     if was_loaded:
                         self.recover()
                     raise
                 self.tell(start, done)
             self.show_problem(None)
-        except Broken as broken:
+        except (Broken, OSError) as error:
             if self.is_open():
-                self.show_problem(broken.problem)
+                self.show_problem(read_problem(error))
         finally:
             self.live.is_taken.set()
 
     def recover(self):
         """A program ends before its next version starts, and Qt finds some errors only while an app starts."""
         if self.is_torn or not self.is_loaded():
-            with suppress(Broken):
+            with suppress(Broken, OSError):
                 self.open(self.opened_keeper)
 
     def open(self, keeper=None):
@@ -189,7 +195,7 @@ class Preview(QtCore.QObject):
         hot, self.hot = self.hot, self.hot.copy()
         try:
             self.load()
-        except Broken:
+        except (Broken, OSError):
             if self.is_loaded() and self.hot.running == hot.running:
                 # The open app still is the version of `hot`, and can read its other files later.
                 put_back(self.hot.running, self.hot.before)
@@ -255,9 +261,9 @@ class Preview(QtCore.QObject):
                 self.open()
                 self.tell(start, f"opened again: {reason}")
                 self.show_problem(None)
-            except Broken as broken:
+            except (Broken, OSError) as error:
                 self.recover()
-                self.show_problem(broken.problem)
+                self.show_problem(read_problem(error))
 
     def show_problem(self, problem):
         self.problem = problem

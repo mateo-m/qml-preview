@@ -1,10 +1,14 @@
+import ctypes
 import os
+import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
+from vif import preview as preview_module
 from vif import qt
 from vif.check import open_hidden
 from vif.qt import QtCore, QtGui
@@ -394,6 +398,59 @@ def test_a_folder_takes_the_place_of_a_file(app):
         app.change("app/main.qml", '"Total "', '"Sum "')
         check.wait_for_text("Sum 0")
         assert not check.problem
+
+
+def test_a_folder_that_was_deleted_comes_back(app):
+    copy = app.folder / "copy"
+    shutil.copytree(app.folder / "app", copy)
+    with open_hidden(app.folder) as check:
+        shutil.rmtree(app.folder / "app")
+        wait_for_card(check)
+        shutil.copytree(copy, app.folder / "app")
+        check.wait_until(lambda: not check.problem, "The card stays")
+        app.change("app/main.qml", '"Count "', '"Total "')
+        check.wait_for_text("Total 0")
+
+
+@contextmanager
+def keep_for_itself(path):
+    """Open a file as a program that lets no other program read it."""
+    create = ctypes.windll.kernel32.CreateFileW
+    create.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(create(str(path), 0x80000000, 0, None, 3, 0, None))
+    try:
+        yield
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Only Windows refuses to read such a file")
+@pytest.mark.parametrize("is_ours", [False, True])
+def test_another_program_keeps_a_file_for_itself_while_the_preview_reads_it(app, is_ours):
+    with open_hidden(app.folder) as check:
+        preview = check.preview
+        good = (app.folder / "app/Title.qml").read_text()
+        # Only the moment is chosen here: after the files of the save are read, and before the card or the next version is ready.
+        name, folder = ("plan", preview.hot.running) if is_ours else ("describe", None)
+        owner = type(preview.hot) if is_ours else preview_module
+        original = getattr(owner, name)
+
+        def at_this_moment(*args):
+            with keep_for_itself(folder / "Title.qml" if is_ours else app.folder / "app/Title.qml"):
+                result = original(*args)
+                if is_ours:
+                    (folder / "Title.qml").read_bytes()
+                return result
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(owner, name, at_this_moment)
+            app.write("app/Title.qml", good.replace("48", "47" if is_ours else "48 48"))
+            problem = wait_for_card(check)
+        assert not problem["code"]
+        app.write("app/Title.qml", good.replace("48", "46"))
+        check.wait_until(lambda: not check.problem, "The card stays")
+        app.change("app/main.qml", '"Count "', '"Total "')
+        check.wait_for_text("Total 0")
 
 
 def test_a_new_name_with_only_other_capitals(app):

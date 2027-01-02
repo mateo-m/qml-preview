@@ -647,6 +647,38 @@ def test_a_new_page_keeps_its_first_values(app, call):
         assert check.evaluate("pages.currentItem.title") == "mine"
 
 
+@pytest.mark.parametrize("call", ["pushItem", "replaceCurrentItem"])
+def test_a_new_page_keeps_the_values_of_a_model_row(app, call):
+    if qt.version == 5:
+        pytest.skip("Qt 6.7 has the first of these")
+    write_app(app, "import QtQuick.Controls 2.15\nItem { Component { id: card; Card {} } ListModel { id: rows; ListElement { title: 'mine' } } "
+              f"StackView {{ id: pages; Component.onCompleted: {call}(card, rows.get(0)) }} }}",
+              {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("pages.currentItem.title") == "mine"
+        save(check, app, "Card.qml", "'old'", "'new'")
+        assert check.evaluate("pages.currentItem.title") == "mine"
+
+
+def test_a_new_name_in_braces_still_gives_values(app):
+    write_app(app, "Item { id: root; property var made; Component { id: page; Card {} }\n"
+              "Component.onCompleted: { const { createObject: make } = page; made = make.call(page, root, { title: 'set' }) } }",
+              {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
+    with open_hidden(app.folder) as check:
+        assert check.evaluate("made.title") == "set"
+        assert save(check, app, "Card.qml", "'old'", "'new'").startswith("opened again: ")
+        assert check.evaluate("made.title") == "set"
+
+
+def test_a_list_of_byte_arrays_costs_no_time(app):
+    write_app(app, "Item { property var chunks: []; function add() { const start = Date.now(); "
+              "for (let at = 0; at < 20; at++) chunks.push(new Uint8Array(65536)); return Date.now() - start } }", {})
+    with open_hidden(app.folder) as check:
+        # It took 8 seconds when each index counted as a name.
+        assert check.evaluate("add()") < 1000
+        assert check.evaluate("chunks.length") == 20
+
+
 @pytest.mark.parametrize("code", [
     "Component.onCompleted: label.text = Qt.binding(function() { return word })", "onWordChanged: label.text = Qt.binding(function() { return word })",
     "property alias title: label.text; Component.onCompleted: title = Qt.binding(function() { return word })",

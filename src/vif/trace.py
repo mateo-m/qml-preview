@@ -39,8 +39,8 @@ LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", 
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
 # Code gives the first values of a new object with one of these: `createObject(parent, { width: 5 })`. The number tells where the values start, and -1 that
 # they can be anywhere among other things.
-CREATORS = {"createObject": 1, "incubateObject": 1, "setSource": 1, "setInitialProperties": 0, "push": -1, "pushItem": -1, "pushItems": -1, "replace": -1,
-            "replaceCurrentItem": -1}
+CREATORS = {"createObject": 1, "incubateObject": 1, "setSource": 1, "setInitialProperties": 0, "push": -1, "pushItem": 1, "pushItems": -1, "replace": -1,
+            "replaceCurrentItem": 1}
 # Lists and texts have these too.
 COMMON = {"push", "replace"}
 # A text with code, or with the name of a function: `comp["createObject"]`.
@@ -319,6 +319,10 @@ class Reader:
         name, before, after, first = self.text(at), self.text(at - 1), self.text(at + 1), at + 1
         is_member, place = self.is_member(at), CREATORS[name]
         if not is_member and (after == ":" and before in ("{", ",") or before == "function"):
+            # `const { push: open } = stack` gives it another name, and `{ push: open }` is an object with that key.
+            brace = next((start for start in range(at - 1, -1, -1) if self.text(start) == "{" and self.pairs.get(start, 0) > at), None)
+            if after == ":" and brace is not None and self.text(self.pairs[brace] + 1) == "=":
+                self.region.hides_creator = True
             return
         if after in (".", "?.") and self.text(at + 2) in ("apply", "call"):
             first, place = at + 3, -1

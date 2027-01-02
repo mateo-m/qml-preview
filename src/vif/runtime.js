@@ -222,7 +222,8 @@ function readPlain(object, name) {
 
 // `isSure` is true where only values can be. An object of Qt is a page in the other places, for example in `push(page)`.
 function give(value, isSure, depth) {
-	if (value === null || typeof value !== "object") return value;
+	// An array of bytes has thousands of indexes, and no names.
+	if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
 
 	var isQt = "objectNameChanged" in value;
 

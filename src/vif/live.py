@@ -2,7 +2,7 @@
 from pathlib import Path
 from threading import Event, Thread
 
-from watchfiles import DefaultFilter, watch
+from watchfiles import Change, DefaultFilter, watch
 
 from .build import Builder
 from .problem import Broken, describe
@@ -60,8 +60,24 @@ class Live(QtCore.QObject):
         return any(path.is_relative_to(top) and self.keep(change, str(path.relative_to(top))) for top in self.sources)
 
     def follow(self):
+        while not self.stop.is_set():
+            try:
+                self.follow_folders(self.find_tops())
+            except (FileNotFoundError, PermissionError):
+                # The folder around a folder can be away for a moment too.
+                self.stop.wait(.1)
+        # `close` can come just before a build starts the command.
+        if self.builder:
+            self.builder.close()
+
+    def find_tops(self):
+        """The folders to watch, and which folder each of them is now."""
         # An editor can replace a file on save, and then only its folder still tells about it.
         tops = {top if top.is_dir() else top.parent for top in (*self.sources, self.config.keeper) if top}
+        return {top: (top.stat().st_dev, top.stat().st_ino) for top in tops}
+
+    def follow_folders(self, tops):
+        """Follow these folders until one of them is another folder, for example after a change of the branch."""
         is_first = True
         # The first empty answer tells that the watcher runs, thus no save gets lost during the first update.
         # `watchfiles` looks at `stop` only when it wakes, thus a longer wait would also hold `close`.
@@ -74,9 +90,9 @@ class Live(QtCore.QObject):
                 if self.stop.is_set():
                     break
                 self.update([Path(path) for _, path in changes])
-        # `close` can come just before a build starts the command.
-        if self.builder:
-            self.builder.close()
+            # Nothing tells about a folder that came back under the same name.
+            if any(change == Change.deleted and Path(path) in tops for change, path in changes) or self.find_tops() != tops:
+                break
 
     def update(self, paths):
         self.started.emit()
