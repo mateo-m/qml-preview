@@ -25,7 +25,7 @@ from shutil import copyfile, rmtree
 from urllib.parse import unquote
 from zlib import crc32
 
-from .conflict import Cold, Conflict, Files, find_holder, is_given, overlap
+from .conflict import Cold, Conflict, Files, is_given, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
@@ -420,9 +420,8 @@ class Comparison:
         except Conflict:
             raise
         except Cold as reason:
-            holder = name or new.parent and find_holder(new)
-            if holder and (self.was.files.is_reached(old.parent, holder) or self.now.files.is_reached(new.parent, holder)):
-                # Code and a `StackView` can have made objects from it, and these would stay as they are.
+            if any(part.parent and is_unit(part) and files.is_reached(part) for files, top in ((self.was.files, old), (self.now.files, new)) for part in top.walk()):
+                # Code and a `StackView` can have made objects from a component in it, and these would stay as they are.
                 raise Conflict(reason) from None
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()

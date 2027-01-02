@@ -1186,7 +1186,7 @@ def test_an_open_page_from_an_item_that_is_made_again_gets_the_change(app, line,
 
 @pytest.mark.parametrize("line", ["Loader { sourceComponent: VALUE }", "Repeater { model: 1; delegate: VALUE }", "Loader { id: pane; sourceComponent: VALUE }"])
 def test_a_component_that_code_cannot_reach_gets_a_new_property(app, line):
-    write_app(app, f"Item {{ {line.replace('VALUE', PAGE)} Row {{ property alias delegate: rows.delegate; Repeater {{ id: rows }} }} }}", {})
+    write_app(app, f"Item {{ {line.replace('VALUE', PAGE)} }}", {})
     with open_hidden(app.folder) as check:
         assert save(check, app, "main.qml", "text: title", "property int size: 1\ntext: 'new'") == HOT
         assert check.read_texts() == ["new"]
@@ -1213,6 +1213,36 @@ def test_an_older_update_gives_way_when_code_starts_to_make_another_component_of
         assert check.read_texts() == ["new", "set"]
 
 
+def test_an_older_update_gives_way_when_code_starts_to_make_the_second_component_without_an_id(app):
+    write_app(app, f"""Item {{ id: root
+Loader {{ active: false; sourceComponent: {PAGE.replace("old", "first")}\nfunction show() {{ sourceComponent.createObject(root) }} }}
+Loader {{ sourceComponent: {PAGE}\nfunction show() {{ const values = JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9')); console.log('open') }} }}
+function go() {{ children[1].show() }} }}""", {})
+    with open_hidden(app.folder) as check:
+        save(check, app, "main.qml", "'old'", "'new'")
+        save(check, app, "main.qml", "console.log('open')", "sourceComponent.createObject(root, values)")
+        check.evaluate("go()")
+        assert check.read_texts() == ["new", "set"]
+
+
+@pytest.mark.parametrize("has_two_saves", [False, True])
+def test_an_open_page_gets_the_change_when_the_item_around_its_component_changes(app, has_two_saves):
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ StackView {{ id: stack }}\nButton {{ property Component page: {PAGE}\nonClicked: stack.push(page) }} }}", {})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[1].clicked()")
+        outer, inner = ("Button {", "Button { property int size: 1;"), ("'old'", "'new'")
+        if has_two_saves:
+            save(check, app, "main.qml", *outer)
+            check.evaluate("children[1].clicked()")
+            save(check, app, "main.qml", *inner)
+        else:
+            app.write("app/main.qml", (app.folder / "app/main.qml").read_text().replace(*outer))
+            save(check, app, "main.qml", *inner)
+        if not check.read_texts():
+            check.evaluate("children[1].clicked()")
+        assert check.read_texts() == ["new"]
+
+
 @pytest.mark.parametrize("edit", [("'old'", "'new'"), ("text: title", "property int size: 1\ntext: 'new'")])
 @pytest.mark.parametrize("line", [
     f"property Component page: {PAGE}\nStackView {{ Component.onCompleted: push(page) }}",
@@ -1228,10 +1258,17 @@ def test_an_older_update_gives_way_when_code_starts_to_make_another_component_of
     f"Repeater {{ {PAGE}\nComponent.onCompleted: delegate.createObject(root) }}",
     f"Repeater {{ id: rows\n{PAGE} }} Component.onCompleted: {{ const name = 'delegate'; rows[name].createObject(root) }}",
     f"ListView {{ delegate: {PAGE}\nComponent.onCompleted: delegate.createObject(root) }}",
-    f"Loader {{ active: false\nsourceComponent: {PAGE}\nComponent.onCompleted: this.sourceComponent.createObject(root) }}"])
+    f"Loader {{ active: false\nsourceComponent: {PAGE}\nComponent.onCompleted: this.sourceComponent.createObject(root) }}",
+    f"Pinned {{ delegate: {PAGE} }}",
+    f"PinnedAlias {{ delegate: {PAGE} }}",
+    f"PinnedAlias {{ {PAGE} }}",
+    f"Item {{ PinnedAlias {{ {PAGE} }} }}",
+    f"ListView {{ property string slot: 'delegate'\ndelegate: {PAGE}\nComponent.onCompleted: this[slot].createObject(root) }}"])
 def test_an_open_page_from_a_property_gets_the_change(app, line, edit):
     write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {
-        "Book.qml": "import QtQuick 2.15\nItem { property alias pageComponent: store.page; property alias delegate: store.page\nQtObject { id: store; property Component page } }"})
+        "Book.qml": "import QtQuick 2.15\nItem { property alias pageComponent: store.page; property alias delegate: store.page\nQtObject { id: store; property Component page } }",
+        "Pinned.qml": "import QtQuick 2.15\nListView { Component.onCompleted: delegate.createObject(parent) }",
+        "PinnedAlias.qml": "import QtQuick 2.15\nListView { id: list; default property alias row: list.delegate\nComponent.onCompleted: row.createObject(parent) }"})
     with open_hidden(app.folder) as check:
         assert check.read_texts() == ["old"]
         save(check, app, "main.qml", *edit)

@@ -1,6 +1,7 @@
 """Find what else can set a value: Qt itself, the users of a component, a state, a binding or an animation."""
 import re
 from collections import defaultdict
+from functools import cached_property
 from posixpath import basename
 
 from .trace import CREATORS, HOLDS_COMPONENT, is_unit, list_around, list_regions, read_escapes, read_type
@@ -167,16 +168,19 @@ class Files:
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
         regions = [region for doc in docs.values() for region in list_regions(doc)]
         texts = {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
-        # The names that code and aliases use, and those that the code of each object uses.
-        self.reads, self.own_reads = texts.union(*(region.words for region in regions)), defaultdict(set)
+        # The names that code and aliases use.
+        self.reads = texts.union(*(region.words for region in regions))
         self.reads |= {read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
-        for region in regions:
-            self.own_reads[region.node] |= region.words
         self.keys, self.roles, made = self.read_first_values(nodes, regions, texts)
         self.made = made.union(*map(self.list_bases, made))
-        # Each with the component that has it, so that a second one with the same name counts as new.
-        self.given = [{(name,) for name in self.keys}, {(name,) for name in self.roles}, {
-            (name, self.files[node], node.id, node.parent and node.parent.id) for node in made for part in (node, *self.list_bases(node)) for name in part.declared}]
+        self.makes = made
+
+    @cached_property
+    def given(self):
+        """The names that code can give, in three groups. Those of an object have its number, so that a second one with the same name counts as new. The
+        objects of a new version only have their numbers after the comparison."""
+        return [{(name,) for name in self.keys}, {(name,) for name in self.roles}, {
+            (name, self.files[node], node.uid) for node in self.makes for part in (node, *self.list_bases(node)) for name in part.declared}]
 
     def read_first_values(self, nodes, regions, texts):
         """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
@@ -185,15 +189,16 @@ class Files:
             return set(), set(), set()
         roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
         made = {node for node in nodes if is_unit(node) and (
-            read_type(node.parent) == "Component" or self.is_reached(node.parent, find_holder(node))
-            if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
+            self.is_reached(node) if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
         return texts.union(*(region.keys | region.sets for region in regions)), roles, made
 
-    def is_reached(self, node, name):
-        """Whether code can make objects from a component in this property: one that the app declares, or one of Qt with a name that code uses."""
-        last = name.rpartition(".")[2]
-        return any(name in part.declared for part in (node, *self.list_bases(node))) or last in self.own_reads[node] or (
-            last in self.reads and bool(node.id or is_unit(node)))
+    def is_reached(self, node):
+        """Whether code can make objects from the component with this object at its top: one with an id, one in a property that the app declares, or one in
+        a property of Qt with a name that code uses. Nothing tells for sure whose property that code means."""
+        parent, name = node.parent, find_holder(node)
+        if read_type(parent) == "Component":
+            return bool(parent.id or not parent.parent or not find_holder(parent) or self.is_reached(parent))
+        return bool(name) and (name.rpartition(".")[2] in self.reads or any(name in part.declared for part in (parent, *self.list_bases(parent))))
 
     def is_data(self, node):
         return any(read_type(part) in ("ListElement", "QtObject") for part in (node, *self.list_bases(node)))
