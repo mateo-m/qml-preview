@@ -1243,6 +1243,61 @@ def test_an_open_page_gets_the_change_when_the_item_around_its_component_changes
         assert check.read_texts() == ["new"]
 
 
+OPEN = "import QtQuick 2.15\nItem { default property Component page; function open() { stack.push(page) } }"
+
+
+@pytest.mark.parametrize(("line", "old", "new"), [
+    ("Nav { Text { text: 'old' } }", "Text { text: 'old'", "Text { property int size: 1; text: 'new'"),
+    ("Small { Text { text: 'old' } }", "Text { text: 'old' }", "Item { Text { text: 'new' } }"),
+    ("Shelf { Text { text: 'old' } }", "Text { text: 'old'", "Text { property int size: 1; text: 'new'"),
+    ("Nav { Text { text: 'old' } }", "Nav { Text { text: 'old' } }", "Item { function open() { children[0].open() } Nav { Text { text: 'new' } } }"),
+    ("Link { heading: 'old' }", "Link { heading: 'old'", "Link { property int size: 1; heading: 'new'"),
+    ("Item { function open() { children[0].open() } Link { heading: 'old' } }", "Link { heading: 'old' }", "Item { function open() { children[0].open() } Link { heading: 'new' } }")])
+def test_an_open_page_gets_the_change_when_only_its_type_makes_it_a_component(app, line, old, new):
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ StackView {{ id: stack }} {line} }}", {
+        "Nav.qml": OPEN, "Small.qml": "import QtQuick 2.15\nNav {}",
+        "Shelf.qml": "import QtQuick 2.15\nItem { default property alias page: pane.sourceComponent\nLoader { id: pane; active: false } function open() { stack.push(page) } }",
+        "Link.qml": "import QtQuick 2.15\nItem { id: link; property string heading; property Component page: Text { text: link.heading }\nfunction open() { stack.push(page) } }"})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[1].open()")
+        assert check.read_texts() == ["old"]
+        save(check, app, "main.qml", old, new)
+        if not check.read_texts():
+            check.evaluate("children[1].open()")
+        assert check.read_texts() == ["new"]
+
+
+def test_an_item_in_two_panels_is_no_component(app):
+    write_app(app, "Item { id: root\nFrame_ { Text { text: 'old' } } Component { id: page; Item {} } function go() { page.createObject(root) } }", {
+        "Panel.qml": "import QtQuick 2.15\nItem { default property alias content: column.data\nColumn { id: column } }",
+        "Frame_.qml": "import QtQuick 2.15\nItem { default property alias inside: panel.content\nPanel { id: panel } }"})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "main.qml", "Text { text: 'old'", "Text { property int size: 1; text: 'new'") == HOT
+        assert check.read_texts() == ["new"]
+
+
+@pytest.mark.parametrize("is_open", [False, True])
+def test_code_gives_a_first_value_to_a_page_that_only_its_type_makes_a_component(app, is_open):
+    write_app(app, "import QtQuick.Controls 2.15\nItem { StackView { id: stack } Nav { Card {} } }", {
+        "Nav.qml": OPEN.replace("push(page)", "push(page, JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9')))"), "Card.qml": FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        if is_open:
+            check.evaluate("children[1].open()")
+        save(check, app, "Card.qml", "'old'", "'new'")
+        if not check.read_texts():
+            check.evaluate("children[1].open()")
+        assert check.read_texts() == ["set"]
+
+
+@pytest.mark.parametrize("line", ["Rows { Text { text: 'old' } }", "ListView { width: 9; height: 9; model: DelegateModel { model: 1; Text { text: 'old' } } }"])
+def test_the_row_of_a_type_that_takes_a_component_is_made_again(app, line):
+    write_app(app, f"import QtQml.Models 2.15\nItem {{ {line} }}", {"Rows.qml": "import QtQuick 2.15\nRepeater { model: 2 }"})
+    with open_hidden(app.folder) as check:
+        before = check.read_texts()
+        assert save(check, app, "main.qml", "Text { text: 'old'", "Text { property int size: 1; text: 'new'") == HOT
+        assert check.read_texts() == ["new"] * len(before)
+
+
 @pytest.mark.parametrize("edit", [("'old'", "'new'"), ("text: title", "property int size: 1\ntext: 'new'")])
 @pytest.mark.parametrize("line", [
     f"property Component page: {PAGE}\nStackView {{ Component.onCompleted: push(page) }}",

@@ -4,7 +4,7 @@ from collections import defaultdict
 from functools import cached_property
 from posixpath import basename
 
-from .trace import CREATORS, HOLDS_COMPONENT, is_unit, list_around, list_regions, read_escapes, read_type
+from .trace import CREATORS, HOLDS_COMPONENT, TAKES_ITEMS, find_default, is_unit, list_around, list_regions, read_escapes, read_type
 
 
 class Cold(Exception):
@@ -135,12 +135,6 @@ def is_held(doc, names, list_bases):
         re.search(r"\b(?:targets?|ParentChange|AnchorChanges|PropertyChanges|Binding)\b", read_escapes(token.text)) for token in doc.tokens if token.kind == "text")
 
 
-def find_holder(node):
-    """The property that holds a component. That of a `Repeater` also gets the object that has no property before it."""
-    names = [name for name, value in node.parent.values.items() if node in value.nodes]
-    return names[0] if names else "delegate" if read_type(node.parent) in HOLDS_COMPONENT - {"Component"} else ""
-
-
 class Files:
     """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
 
@@ -188,16 +182,52 @@ class Files:
         if not CREATORS & self.reads:
             return set(), set(), set()
         roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
-        made = {node for node in nodes if is_unit(node) and (
+        made = {node for node in nodes if self.is_component(node) and (
             self.is_reached(node) if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
         return texts.union(*(region.keys | region.sets for region in regions)), roles, made
+
+    def find_holder(self, node):
+        """The property that holds a component. That of a `Repeater` also gets the object that has no property before it, and so can one of the app."""
+        parent = node.parent
+        if names := [name for name, value in parent.values.items() if node in value.nodes]:
+            return names[0]
+        for part in (parent, *self.list_bases(parent)):
+            # What an object declares itself is not for its own children.
+            if part is not parent and any("default" in header for header in part.declared.values()):
+                return self.find_default(part)
+            if name := HOLDS_COMPONENT.get(read_type(part)):
+                return name
+        return ""
+
+    def find_default(self, root):
+        """The property of a type that gets what its users write between the brackets, if that is a component there. An alias can stand for another one."""
+        found = name = find_default(root)
+        owner, seen = root, set()
+        while owner and owner not in seen:
+            seen.add(owner)
+            part = next((part for part in (owner, *self.list_bases(owner)) if name in part.declared), owner)
+            if "alias" not in part.declared.get(name, ""):
+                break
+            target, path = read_alias(part, name)
+            owner, name = self.docs[self.files[part]].ids.get(target), path
+            if path.rpartition(".")[2] in TAKES_ITEMS:
+                return ""
+        return found
+
+    def is_component(self, node):
+        """Whether it is the top of a component, also where only the type around it makes it one."""
+        return is_unit(node) or bool(self.find_holder(node))
+
+    def holds_reached(self, top):
+        """Whether code or a `StackView` can have made objects from a component in this object or in its types. These stay when it goes."""
+        return any(part.parent and self.is_component(part) and self.is_reached(part) for part in self.walk(top))
 
     def is_reached(self, node):
         """Whether code can make objects from the component with this object at its top: one with an id, one in a property that the app declares, or one in
         a property of Qt with a name that code uses. Nothing tells for sure whose property that code means."""
-        parent, name = node.parent, find_holder(node)
+        parent, name = node.parent, self.find_holder(node)
         if read_type(parent) == "Component":
-            return bool(parent.id or not parent.parent or not find_holder(parent) or self.is_reached(parent))
+            return bool(parent.id or not parent.parent or not self.find_holder(parent) or self.is_reached(parent))
         return bool(name) and (name.rpartition(".")[2] in self.reads or any(name in part.declared for part in (parent, *self.list_bases(parent))))
 
     def is_data(self, node):
@@ -338,7 +368,7 @@ class Files:
                 raise Cold(f"the anchors set {name} at {place}")
         if any(overlap(name, other) for user in users for other in user.values):
             raise Cold(f"{name} at {place} can have another value where the component is used")
-        if not seen and any(is_own and is_unit(part) and self.can_make(part, path.partition(".")[0]) for part, path, is_own in self.find_places(node, name)):
+        if not seen and any(is_own and self.is_component(part) and self.can_make(part, path.partition(".")[0]) for part, path, is_own in self.find_places(node, name)):
             raise Cold(f"the code that makes the object at {place} can set {name}")
         if seen and any(overlap(name, other) for other in node.values):
             raise Cold(f"{name} at {place} also gets a value through an alias")

@@ -582,8 +582,11 @@ def list_around(node):
         node = node.parent
 
 
-# The child of one of these is a component, not an object.
-HOLDS_COMPONENT = {"Component", "DelegateChoice", "Instantiator", "Repeater"}
+# The child of one of these is a component, not an object. Each has the property that holds it.
+HOLDS_COMPONENT = {"Component": "", "Tab": "component", **dict.fromkeys((
+    "DelegateChoice", "DelegateModel", "Instantiator", "ModelParticle3D", "NodeInstantiator", "Repeater", "Repeater3D", "VisualDataModel"), "delegate")}
+# These take objects.
+TAKES_ITEMS = {"children", "contentChildren", "contentData", "data", "flickableChildren", "flickableData", "resources"}
 # Qt reads these in its own way, and they cannot have an id or get a value later.
 CLOSED = {"AnchorChanges", "ListElement", "ListModel", "PropertyChanges", "ScriptAction", "StateChangeScript"}
 
@@ -595,10 +598,13 @@ def is_unit(node):
 
 def takes_component(node):
     """Whether it is the root of a type of the app that can take a component between its brackets, in place of an object."""
-    if is_unit(node) and read_type(node) in HOLDS_COMPONENT - {"Component"}:
-        return True
-    return any("default" in header and ("Component" in header or "alias" in header and name in node.aliases and node.aliases[name].text.rpartition(
-        ".")[2].strip() not in ("children", "data", "resources")) for name, header in node.declared.items())
+    return bool(is_unit(node) and HOLDS_COMPONENT.get(read_type(node)) or find_default(node))
+
+
+def find_default(node):
+    """The property that gets what a user of its type writes between the brackets, if that is a component there."""
+    return next((name for name, header in node.declared.items() if "default" in header and ("Component" in header or "alias" in header
+                 and name in node.aliases and node.aliases[name].text.rpartition(".")[2].strip() not in TAKES_ITEMS)), "")
 
 
 def find_unit(node):

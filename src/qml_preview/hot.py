@@ -29,7 +29,6 @@ from .conflict import Cold, Conflict, Files, is_given, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
-    HOLDS_COMPONENT,
     KEYWORDS,
     USER_SIGNALS,
     Text,
@@ -420,8 +419,7 @@ class Comparison:
         except Conflict:
             raise
         except Cold as reason:
-            if any(part.parent and is_unit(part) and files.is_reached(part) for files, top in ((self.was.files, old), (self.now.files, new)) for part in top.walk()):
-                # Code and a `StackView` can have made objects from a component in it, and these would stay as they are.
+            if self.was.files.holds_reached(old) or self.now.files.holds_reached(new):
                 raise Conflict(reason) from None
             del self.jobs[count:], self.uses[count:]
             self.gone += old.walk()
@@ -429,8 +427,8 @@ class Comparison:
                 if self.bound:
                     raise
                 self.refuse_running(self.was, old)
-                if name or read_type(new.parent) in HOLDS_COMPONENT:
-                    self.make(new, (), name=name or "delegate")
+                if name := name or self.now.files.find_holder(new):
+                    self.make(new, (), name=name)
                 else:
                     self.refuse_drop(old, new)
                     self.make(new, later, drop=self.names.place(old))
@@ -542,8 +540,8 @@ class Comparison:
             if missing := {name for part in parts for name in list_required(part)} - {name for part in parts for name in part.values}:
                 raise Cold(f"{node.type} in {self.find_place(new)} has no value for the required property {min(missing)}")
             for part in parts:
-                todo += part.children if read_type(part) not in HOLDS_COMPONENT else ()
                 # What is in a component comes later.
+                todo += [child for child in part.children if not self.now.files.is_component(child)]
                 todo += [inner for name, value in part.values.items() for inner in value.nodes
                          if not COMPONENT_NAME.fullmatch(name) and "Component" not in part.declared.get(name, "")]
 
@@ -551,8 +549,10 @@ class Comparison:
         self.refuse_running(self.was, old)
         self.refuse_drop(old)
         self.gone += old.walk()
-        if read_type(parent) in HOLDS_COMPONENT:
+        if self.was.files.is_component(old):
             raise Cold(f"{self.find_place(parent)} has no component any more")
+        if self.was.files.holds_reached(old):
+            raise Conflict(f"code can have made objects from a component in the {old.type} that is gone")
         self.add(parent, "make", set(), drop=self.names.place(old), before=[])
 
     def make(self, new, later, earlier=(), drop=None, name=""):
@@ -560,7 +560,7 @@ class Comparison:
         types = {read_type(node) for node in new.walk()}
         if new.on or read_type(new) in CLOSED or not is_open(parent) or types & {name for node in self.new.nodes for name in node.components}:
             raise Cold(f"{place} is new")
-        if not name and read_type(parent) in HOLDS_COMPONENT:
+        if not name and self.now.files.is_component(new):
             raise Cold(f"{place} is new")
         if not name and any("default" in header for base in (parent, *self.now.files.list_bases(parent)) for header in base.declared.values()):
             raise Cold(f"{place} is new, and {parent.type} puts its children where it wants")
