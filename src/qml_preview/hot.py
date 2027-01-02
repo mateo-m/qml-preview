@@ -29,6 +29,7 @@ from .conflict import Cold, Conflict, Files, is_given, overlap
 from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
+    COMPONENT_NAME,
     KEYWORDS,
     USER_SIGNALS,
     Text,
@@ -47,7 +48,6 @@ FONTS = (".otf", ".ttc", ".ttf")
 PICTURES = (".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp")
 # In the place where a file imports `runtime.js`.
 IMPORT_PLACE = "/*qml-preview*/"
-COMPONENT_NAME = re.compile(r"(?:.*[.a-z])?(?:[cC]omponent|[dD]elegate|footer|header|highlight|sourceComponent)")
 # Qt can only delete items.
 NOT_AN_ITEM = re.compile(r"\w*(?:Animation|Animator|Behavior|Binding|Component|Connections|Gradient|Model|Object|Settings|Shortcut|State|Timer|Transition|Translate|Rotation|Scale|Window)")
 # What gets back its first value from `undefined`. Without an anchor, an item stays at its last place.
@@ -257,9 +257,11 @@ def align(old, new, place, can_mix):
 class Version:
     """All the files of an app that `syntax.py` can read, and what `trace.py` and `conflict.py` find in them."""
 
-    def __init__(self, docs, read_names):
+    def __init__(self, docs, read_names, earlier=None):
         self.docs, self.traces = docs, Traces(docs)
-        self.files = Files(docs, read_names)
+        self.files = Files(docs, read_names, earlier and earlier.files)
+        if earlier:
+            self.traces.bound |= earlier.traces.bound
         self.regions = {(region.node or doc, region.name): region for region, doc in self.traces.homes.items()}
 
     def refuse_outer_use(self, file, ids):
@@ -291,7 +293,7 @@ class Comparison:
         self.old, self.new = old.docs[file], new.docs[file]
         self.names = Names(file, count // PARTS)
         # The names that code of the app gives a binding.
-        self.bound = old.traces.bound | new.traces.bound
+        self.bound = new.traces.bound
         # The jobs, for each of them, its object and the ids that its code uses, and the names of the values that they set.
         self.jobs, self.uses, self.paths = [], [], set()
         # The objects that go, also for a new one in their place, and those that come.
@@ -355,6 +357,9 @@ class Comparison:
 
     def add(self, node, do, used, **fields):
         """`used` has the names in the code of the job."""
+        # With two objects of this name, the app can find the one outside the component.
+        if node.id and not self.new.ids[node.id] and any(not is_unit(part) and self.now.files.is_component(part) for part in list_around(node)):
+            raise Conflict(f"{self.find_place(node)} is in a component, and {node.id} is also the id of another object")
         ids = sorted(used & self.new.ids.keys())
         self.uses.append((node, ids))
         self.jobs.append({"do": do, **self.names.place(node), "names": ids, **fields})
@@ -427,8 +432,8 @@ class Comparison:
                 if self.bound:
                     raise
                 self.refuse_running(self.was, old)
-                if name := name or self.now.files.find_holder(new):
-                    self.make(new, (), name=name)
+                if names := {name} - {""} or self.now.files.find_holders(new):
+                    self.make(new, (), name=min(names))
                 else:
                     self.refuse_drop(old, new)
                     self.make(new, later, drop=self.names.place(old))
@@ -765,7 +770,7 @@ class Hot:
                 except Unreadable as error:
                     raise Cold(f"{name} has a syntax that the preview does not know: {error}") from None
         self.refuse_unseen(docs)
-        new = Version(self.docs | docs, self.find_names) if docs else self.now
+        new = Version(self.docs | docs, self.find_names, self.now) if docs else self.now
         self.now.refuse_other_traces(new)
         changes = {name: Comparison(name, self.now, new, self.version * PARTS, self.hidden) for name in docs}
         for name, change in changes.items():

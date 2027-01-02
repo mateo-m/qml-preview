@@ -489,7 +489,8 @@ class Traces:
         # A name can be one of the values of a signal.
         given = {word for doc in docs.values() for node in doc.nodes for text in node.others for word in re.findall(r"\w+", text)}
         # An object in a type of the app can be a component of its own. What is in it can then have a value with the name of an id around it.
-        is_unclear = any(takes_component(node) for doc in docs.values() for node in doc.nodes)
+        slots = Slots(docs)
+        is_unclear = any(is_unit(node) and HOLDS_COMPONENT.get(read_type(node)) or slots.find_default(node) for doc in docs.values() for node in doc.nodes)
         # The names of the values that code gives a binding, with "" for one that it does not tell.
         self.bound = {"" for file, doc in docs.items() if loads_unread_script(file, doc, docs)}
         self.bound |= {"" if (holder or name) in given or holder and is_unclear else name for region in regions for holder, name in region.bound}
@@ -585,6 +586,8 @@ def list_around(node):
 # The child of one of these is a component, not an object. Each has the property that holds it.
 HOLDS_COMPONENT = {"Component": "", "Tab": "component", **dict.fromkeys((
     "DelegateChoice", "DelegateModel", "Instantiator", "ModelParticle3D", "NodeInstantiator", "Repeater", "Repeater3D", "VisualDataModel"), "delegate")}
+# The properties of Qt with a component.
+COMPONENT_NAME = re.compile(r"(?:.*[.a-z])?(?:[cC]omponent|[dD]elegate|footer|header|highlight|sourceComponent)")
 # These take objects.
 TAKES_ITEMS = {"children", "contentChildren", "contentData", "data", "flickableChildren", "flickableData", "resources"}
 # Qt reads these in its own way, and they cannot have an id or get a value later.
@@ -596,15 +599,28 @@ def is_unit(node):
     return node.role != "child" or not node.parent or read_type(node.parent) in HOLDS_COMPONENT
 
 
-def takes_component(node):
-    """Whether it is the root of a type of the app that can take a component between its brackets, in place of an object."""
-    return bool(is_unit(node) and HOLDS_COMPONENT.get(read_type(node)) or find_default(node))
+class Slots:
+    """Which properties of an app can hold a component. Two types can have a property with the same name, and one of them is enough."""
 
+    def __init__(self, docs):
+        self.names, self.owners = set(), defaultdict(list)
+        for doc in docs.values():
+            for node in doc.nodes:
+                for name in node.declared:
+                    self.owners[name].append(node)
+        while new := {name for name, nodes in self.owners.items() if name not in self.names and any(self.can_hold(node, name) for node in nodes)}:
+            self.names |= new
 
-def find_default(node):
-    """The property that gets what a user of its type writes between the brackets, if that is a component there."""
-    return next((name for name, header in node.declared.items() if "default" in header and ("Component" in header or "alias" in header
-                 and name in node.aliases and node.aliases[name].text.rpartition(".")[2].strip() not in TAKES_ITEMS)), "")
+    def can_hold(self, node, name):
+        """Whether a property that an object declares can hold a component. An alias can, if the property that it stands for can."""
+        if "alias" not in node.declared[name]:
+            return "Component" in node.declared[name]
+        word = re.split(r"[.\s]+", node.aliases[name].text.strip())[-1]
+        return word in self.names or word not in self.owners and word not in TAKES_ITEMS or bool(COMPONENT_NAME.fullmatch(word))
+
+    def find_default(self, node):
+        """The property that gets what a user of its type writes between the brackets, if that is a component there."""
+        return next((name for name, header in node.declared.items() if "default" in header and self.can_hold(node, name)), "")
 
 
 def find_unit(node):

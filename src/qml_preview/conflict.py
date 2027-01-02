@@ -4,7 +4,7 @@ from collections import defaultdict
 from functools import cached_property
 from posixpath import basename
 
-from .trace import CREATORS, HOLDS_COMPONENT, TAKES_ITEMS, find_default, is_unit, list_around, list_regions, read_escapes, read_type
+from .trace import CREATORS, HOLDS_COMPONENT, Slots, is_unit, list_around, list_regions, read_escapes, read_type
 
 
 class Cold(Exception):
@@ -136,9 +136,12 @@ def is_held(doc, names, list_bases):
 
 
 class Files:
-    """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component."""
+    """All the files of a version, and how their components use each other. `read_names(file)` gives the names of its component.
 
-    def __init__(self, docs, read_names):
+    `earlier` has the files of the version before this one. What its code did stays: a page that it opened is still there when nothing opens it any more.
+    """
+
+    def __init__(self, docs, read_names, earlier=None):
         self.docs, self.files, self.names = docs, {}, {}
         self.users, self.roots = defaultdict(list), defaultdict(list)
         for file, doc in docs.items():
@@ -150,22 +153,29 @@ class Files:
                 for name in self.names[node]:
                     self.roots[name].append(node)
         nodes = [node for doc in docs.values() for node in doc.nodes]
+        self.slots = Slots(docs)
         declared, ids = {name for node in nodes for name in node.declared}, {node.id for node in nodes}
         found = {path for doc in docs.values() for path in find_setters(doc, self.list_bases)}
         # A user can also set a value inside another one: `Banner { contentItem.text: "x" }`.
         self.setters = found | {rest for path in found for rest in list_tails(path, declared | ids)} | {
-            rest for node in nodes for name in node.values for rest in list_tails(name, declared)}
+            rest for node in nodes for name in node.values for rest in list_tails(name, declared)} | (earlier.setters if earlier else set())
         # In `property alias title: page.heading.text`, any object can be the `heading`. These have the name after each such value.
         self.deep_aliases = [(node, name, rest) for node in nodes for name in node.aliases for rest in list_tails(read_alias(node, name)[1], declared)]
         # Whether something can change an object, and keep the old one when a new one takes its place.
-        self.is_held = any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
+        self.is_held = bool(earlier and earlier.is_held) or any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
         regions = [region for doc in docs.values() for region in list_regions(doc)]
-        texts = {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
+        self.texts = {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
         # The names that code and aliases use.
-        self.reads = texts.union(*(region.words for region in regions))
+        self.reads = self.texts.union(*(region.words for region in regions))
         self.reads |= {read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
-        self.keys, self.roles, made = self.read_first_values(nodes, regions, texts)
+        if earlier:
+            self.texts |= earlier.texts
+            self.reads |= earlier.reads
+        self.keys, self.roles, made = self.read_first_values(nodes, regions)
+        if earlier:
+            self.keys |= earlier.keys
+            self.roles |= earlier.roles
         self.made = made.union(*map(self.list_bases, made))
         self.makes = made
 
@@ -176,47 +186,36 @@ class Files:
         return [{(name,) for name in self.keys}, {(name,) for name in self.roles}, {
             (name, self.files[node], node.uid) for node in self.makes for part in (node, *self.list_bases(node)) for name in part.declared}]
 
-    def read_first_values(self, nodes, regions, texts):
+    def read_first_values(self, nodes, regions):
         """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
         objects that code can make. The values can come from anywhere, as in `push("Card.qml", rows[at])`, and nothing tells from where."""
         if not CREATORS & self.reads:
             return set(), set(), set()
         roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
         made = {node for node in nodes if self.is_component(node) and (
-            self.is_reached(node) if node.parent else texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
-        return texts.union(*(region.keys | region.sets for region in regions)), roles, made
+            self.is_reached(node) if node.parent else self.texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
+        return self.texts.union(*(region.keys | region.sets for region in regions)), roles, made
 
-    def find_holder(self, node):
-        """The property that holds a component. That of a `Repeater` also gets the object that has no property before it, and so can one of the app."""
-        parent = node.parent
-        if names := [name for name, value in parent.values.items() if node in value.nodes]:
-            return names[0]
-        for part in (parent, *self.list_bases(parent)):
-            # What an object declares itself is not for its own children.
-            if part is not parent and any("default" in header for header in part.declared.values()):
-                return self.find_default(part)
-            if name := HOLDS_COMPONENT.get(read_type(part)):
-                return name
-        return ""
+    def find_holders(self, node):
+        """The properties that can hold an object as a component. That of a `Repeater` also gets the object that has no property before it, and so can one
+        of the app. More than one file can have the type around it, and nothing tells which one."""
+        names = {name for name, value in node.parent.values.items() if node in value.nodes}
+        return names or self.find_slots(read_type(node.parent))
 
-    def find_default(self, root):
-        """The property of a type that gets what its users write between the brackets, if that is a component there. An alias can stand for another one."""
-        found = name = find_default(root)
-        owner, seen = root, set()
-        while owner and owner not in seen:
-            seen.add(owner)
-            part = next((part for part in (owner, *self.list_bases(owner)) if name in part.declared), owner)
-            if "alias" not in part.declared.get(name, ""):
-                break
-            target, path = read_alias(part, name)
-            owner, name = self.docs[self.files[part]].ids.get(target), path
-            if path.rpartition(".")[2] in TAKES_ITEMS:
-                return ""
+    def find_slots(self, kind, seen=()):
+        found = {HOLDS_COMPONENT[kind]} - {""} if kind in HOLDS_COMPONENT else set()
+        for root in self.roots.get(kind, ()):
+            if root in seen:
+                continue
+            if any("default" in header for header in root.declared.values()):
+                found |= {self.slots.find_default(root)} - {""}
+            else:
+                found |= self.find_slots(read_type(root), (*seen, root))
         return found
 
     def is_component(self, node):
         """Whether it is the top of a component, also where only the type around it makes it one."""
-        return is_unit(node) or bool(self.find_holder(node))
+        return is_unit(node) or bool(self.find_holders(node))
 
     def holds_reached(self, top):
         """Whether code or a `StackView` can have made objects from a component in this object or in its types. These stay when it goes."""
@@ -225,10 +224,11 @@ class Files:
     def is_reached(self, node):
         """Whether code can make objects from the component with this object at its top: one with an id, one in a property that the app declares, or one in
         a property of Qt with a name that code uses. Nothing tells for sure whose property that code means."""
-        parent, name = node.parent, self.find_holder(node)
+        parent = node.parent
         if read_type(parent) == "Component":
-            return bool(parent.id or not parent.parent or not self.find_holder(parent) or self.is_reached(parent))
-        return bool(name) and (name.rpartition(".")[2] in self.reads or any(name in part.declared for part in (parent, *self.list_bases(parent))))
+            return bool(parent.id or not parent.parent or not self.find_holders(parent) or self.is_reached(parent))
+        return any(name.rpartition(".")[2] in self.reads or any(name in part.declared for part in (parent, *self.list_bases(parent)))
+                   for name in self.find_holders(node))
 
     def is_data(self, node):
         return any(read_type(part) in ("ListElement", "QtObject") for part in (node, *self.list_bases(node)))

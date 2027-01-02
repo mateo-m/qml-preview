@@ -1289,6 +1289,78 @@ def test_code_gives_a_first_value_to_a_page_that_only_its_type_makes_a_component
         assert check.read_texts() == ["set"]
 
 
+PANEL = "import QtQuick 2.15\nItem { default property alias content: column.data\nColumn { id: column } }"
+
+
+@pytest.mark.parametrize("edit", [("Text { text: 'old'", "Text { property int size: 1; text: 'new'"), ("Nav { Text { text: 'old'", "Nav { property int size: 1; Text { text: 'new'")])
+@pytest.mark.parametrize("files", [
+    {"b/Nav.qml": OPEN}, {"a/Nav.qml": PANEL, "b/Nav.qml": OPEN}, {"b/Nav.qml": OPEN, "c/Nav.qml": PANEL},
+    {"b/Tab.qml": OPEN},
+    *({"b/Nav.qml": f"import QtQuick 2.15\nItem {{ default property alias page: slot.{name}\nQtObject {{ id: slot; property Component {name} }} function open() {{ stack.push(page) }} }}"}
+      for name in ("data", "children", "resources", "contentData"))])
+def test_an_open_page_gets_the_change_when_types_share_a_name(app, files, edit):
+    kind = "Tab" if "b/Tab.qml" in files else "Nav"
+    write_app(app, f"import QtQuick.Controls 2.15\nimport 'b' as Kit\nItem {{ StackView {{ id: stack }} Kit.{kind} {{ Text {{ text: 'old' }} }} }}", files)
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[1].open()")
+        assert check.read_texts() == ["old"]
+        save(check, app, "main.qml", *(text.replace("Nav", kind) for text in edit))
+        if not check.read_texts():
+            check.evaluate("children[1].open()")
+        assert check.read_texts() == ["new"]
+
+
+@pytest.mark.parametrize("is_open", [False, True])
+def test_code_gives_a_first_value_to_a_page_of_a_type_that_shares_its_name(app, is_open):
+    write_app(app, "import QtQuick.Controls 2.15\nimport 'b' as Kit\nItem { StackView { id: stack } Kit.Nav { Card {} } }", {
+        "a/Nav.qml": PANEL, "b/Nav.qml": OPEN.replace("push(page)", "push(page, JSON.parse(Qt.atob('eyJ0aXRsZSI6InNldCJ9')))"), "Card.qml": FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        if is_open:
+            check.evaluate("children[1].open()")
+        save(check, app, "Card.qml", "'old'", "'new'")
+        if not check.read_texts():
+            check.evaluate("children[1].open()")
+        assert check.read_texts() == ["set"]
+
+
+@pytest.mark.parametrize("names", [("title", "title"), ("title", "heading")])
+def test_a_page_has_the_id_of_an_object_outside_it(app, names):
+    first, second = names
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ StackView {{ id: stack }} Nav {{ Text {{ id: {first}; text: 'old' }} }} Text {{ id: {second}; text: 'outside' }} }}",
+              {"Nav.qml": OPEN})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[1].open()")
+        save(check, app, "main.qml", "'old'", "'new'")
+        if len(check.read_texts()) < 2:
+            check.evaluate("children[1].open()")
+        assert sorted(check.read_texts()) == ["new", "outside"]
+
+
+@pytest.mark.parametrize(("line", "word"), [
+    ("Loader { id: pane; active: false; sourceComponent: Text { text: 'old' } }", "sourceComponent"),
+    ("ListView { id: pane; delegate: Text { text: 'old' } }", "delegate")])
+def test_an_open_page_stays_known_after_the_code_that_made_it_is_gone(app, line, word):
+    code = f"stack.push(pane.{word})"
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ StackView {{ id: stack }} {line} function open() {{ {code} }} }}", {})
+    with open_hidden(app.folder) as check:
+        check.evaluate("open()")
+        assert save(check, app, "main.qml", code, "stack.width = 5") == HOT
+        save(check, app, "main.qml", "Text { text: 'old'", "Text { property int size: 1; text: 'new'")
+        save(check, app, "main.qml", "stack.width = 5", code)
+        if not check.read_texts():
+            check.evaluate("open()")
+        assert check.read_texts() == ["new"]
+
+
+def test_a_value_that_earlier_code_gave_stays(app):
+    code = "stack.push('Card.qml', { title: 'set' })"
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ StackView {{ id: stack }} function open() {{ {code} }} }}", {"Card.qml": FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        check.evaluate("open()")
+        assert save(check, app, "main.qml", code, "stack.width = 5") == HOT
+        assert save(check, app, "Card.qml", "'old'", "'new'") != HOT
+
+
 @pytest.mark.parametrize("line", ["Rows { Text { text: 'old' } }", "ListView { width: 9; height: 9; model: DelegateModel { model: 1; Text { text: 'old' } } }"])
 def test_the_row_of_a_type_that_takes_a_component_is_made_again(app, line):
     write_app(app, f"import QtQml.Models 2.15\nItem {{ {line} }}", {"Rows.qml": "import QtQuick 2.15\nRepeater { model: 2 }"})
