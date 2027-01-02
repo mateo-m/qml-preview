@@ -78,9 +78,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -qq --no-install-recommends qml qtdeclarative5-dev-tools qml-module-qtquick2 qml-module-qtquick-window2 qml-module-qttest
-      - run: qmltestrunner -import src/qml_preview/stand_ins -input tests/stand-ins
+      - run: qmltestrunner -import src/vif/stand_ins -input tests/stand-ins
       - run: |
-          qml -apptype gui -I src/qml_preview/stand_ins tests/stand-ins/saved.qml -- '--saved={"token":"abc"}' --saved-after=400 2>&1 | tee said.txt
+          qml -apptype gui -I src/vif/stand_ins tests/stand-ins/saved.qml -- '--saved={"token":"abc"}' --saved-after=400 2>&1 | tee said.txt
           grep "abc late" said.txt
 
   packages:
@@ -121,8 +121,8 @@ jobs:
       - name: Check that both packages have one version
         run: |
           version=$(jq -r .version package.json)
-          test -f "build/qml_preview-$version-py3-none-any.whl"
-          test -f "qml-preview-$version.tgz"
+          test -f "build/vif-$version-py3-none-any.whl"
+          test -f "vif-$version.tgz"
       - uses: actions/upload-artifact@v7
         with:
           name: packages

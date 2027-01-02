@@ -12,7 +12,7 @@ const folders: string[] = [];
 
 /** Runs a build command with `requests` builds, and gives its answers. */
 const runCommand = async (body: string, requests = 1, files: Record<string, string> = {}) => {
-  const folder = await mkdtemp(join(tmpdir(), "qml-preview-"));
+  const folder = await mkdtemp(join(tmpdir(), "vif-"));
 
   folders.push(folder);
   await Promise.all(Object.entries(files).map(([name, text]) => writeFile(join(folder, name), text)));

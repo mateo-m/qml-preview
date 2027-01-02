@@ -13,9 +13,9 @@ from .window import create_app, find_data_folder
 # The values come in one environment variable, because PowerShell reads quotes in its arguments in a different way.
 SCRIPT = """
 $ErrorActionPreference = 'Stop'
-$wanted = $env:QML_PREVIEW_SHORTCUT | ConvertFrom-Json
+$wanted = $env:VIF_SHORTCUT | ConvertFrom-Json
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($wanted.link)
-if ((Test-Path -LiteralPath $wanted.link) -and $shortcut.Arguments -notlike '*-m qml_preview *') { exit 3 }
+if ((Test-Path -LiteralPath $wanted.link) -and $shortcut.Arguments -notlike '*-m vif *') { exit 3 }
 $shortcut.TargetPath = $wanted.program
 $shortcut.Arguments = $wanted.arguments
 $shortcut.WorkingDirectory = $wanted.folder
@@ -47,12 +47,12 @@ def install(config, folder=None):
         wanted = {
             "link": str(link), "icon": str(icon), "folder": str(config.file.parent),
             "program": str(Path(sys.executable).with_name("pythonw.exe")),
-            "arguments": f'-I -X utf8 -m qml_preview "{config.file}"',
+            "arguments": f'-I -X utf8 -m vif dev "{config.file}"',
         }
         link.parent.mkdir(parents=True, exist_ok=True)
         done = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", SCRIPT], capture_output=True, encoding="utf-8",
-            errors="replace", creationflags=NO_CONSOLE, env=os.environ | {"QML_PREVIEW_SHORTCUT": json.dumps(wanted)})
+            errors="replace", creationflags=NO_CONSOLE, env=os.environ | {"VIF_SHORTCUT": json.dumps(wanted)})
         if done.returncode == 3:
             raise ConfigError(f"{link} already exists and opens something else. Delete it first, or change `name`.")
         if done.returncode:

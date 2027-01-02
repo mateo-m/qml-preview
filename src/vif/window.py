@@ -432,7 +432,7 @@ def open_qt():
     return QtGui.QGuiApplication(sys.argv[:1])
 
 
-def create_app(config, organization="qml-preview"):
+def create_app(config, organization="vif"):
     app = open_qt()
     app.setOrganizationName(organization)
     app.setApplicationName(config.name)

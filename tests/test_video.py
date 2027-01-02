@@ -13,9 +13,9 @@ import pytest
 
 av = pytest.importorskip("av", reason="Needs the `video` extra")
 
-from qml_preview import qt
-from qml_preview.stream import Relay
-from qml_preview.video import LIBRARY, is_right
+from vif import qt
+from vif.stream import Relay
+from vif.video import LIBRARY, is_right
 
 
 class Handler(SimpleHTTPRequestHandler):

@@ -1,7 +1,7 @@
 from time import monotonic, sleep
 
-from qml_preview.check import open_hidden
-from qml_preview.qt import QtCore
+from vif.check import open_hidden
+from vif.qt import QtCore
 
 # Counts its builds, and puts the words of `src/words.txt` in a QML file of the app.
 BUILD = """

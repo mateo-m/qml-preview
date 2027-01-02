@@ -3,8 +3,8 @@ import sys
 
 import pytest
 
-from qml_preview import qt
-from qml_preview.config import ConfigError, read_config
+from vif import qt
+from vif.config import ConfigError, read_config
 
 
 def test_reads_every_field(app):
@@ -15,7 +15,7 @@ def test_reads_every_field(app):
     app.configure(folders=["app", {"from": "src", "to": "texts/all"}], video=True,
                   build={"command": ["bun", "build.ts"], "watch": ["src"], "restart": ["src/a.txt"]})
     config = read_config(app.folder)
-    assert config == read_config(app.folder / "preview.json")
+    assert config == read_config(app.folder / "vif.json")
     assert (config.name, config.entry.as_posix(), config.has_video) == ("Counter", "main.qml", True)
     app.configure(qt=None)
     assert read_config(app.folder).qt == 5
@@ -58,14 +58,14 @@ def test_an_error_names_the_field(app, fields, message):
     with pytest.raises(ConfigError) as error:
         read_config(app.folder)
     assert message in str(error.value)
-    assert "preview.json" in str(error.value)
+    assert "vif.json" in str(error.value)
 
 
 def test_a_file_that_is_not_there_or_not_json(app):
-    app.write("preview.json", json.dumps([]))
+    app.write("vif.json", json.dumps([]))
     with pytest.raises(ConfigError, match="the file must be an object"):
         read_config(app.folder)
-    app.write("preview.json", "{")
+    app.write("vif.json", "{")
     with pytest.raises(ConfigError, match="line 1"):
         read_config(app.folder)
     with pytest.raises(ConfigError, match="does not exist"):
@@ -76,7 +76,7 @@ def test_a_file_that_is_not_there_or_not_json(app):
 def test_a_missing_qt_names_the_extra(monkeypatch, version, binding):
     monkeypatch.setattr(qt, "version", None)
     monkeypatch.setitem(sys.modules, binding, None)
-    with pytest.raises(ConfigError, match=rf"install qml-preview\[qt{version}\]"):
+    with pytest.raises(ConfigError, match=rf"install vif\[qt{version}\]"):
         qt.choose(version)
 
 

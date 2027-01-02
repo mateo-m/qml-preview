@@ -1,10 +1,10 @@
 {
   "api": [
     {
-      "qml": "src/qml_preview/stand_ins/fbx/application"
+      "qml": "src/vif/stand_ins/fbx/application"
     },
     {
-      "qml": "src/qml_preview/stand_ins/fbx/system"
+      "qml": "src/vif/stand_ins/fbx/system"
     },
     {
       "exports": "npm/index.ts"
@@ -25,10 +25,36 @@
         "--no-sync",
         "python",
         "-m",
-        "qml_preview",
+        "vif",
         "--help"
       ],
-      "name": "qml-preview"
+      "name": "vif"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "vif",
+        "dev",
+        "--help"
+      ],
+      "name": "vif dev"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "vif",
+        "install",
+        "--help"
+      ],
+      "name": "vif install"
     }
   ],
   "ignore": [
@@ -61,7 +87,7 @@
   },
   "examples": {
     "header": "import QtQuick 2.15",
-    "standIns": "src/qml_preview/stand_ins",
+    "standIns": "src/vif/stand_ins",
     "unchecked": [
       "cmake"
     ]

@@ -31,7 +31,7 @@ def choose(wanted):
             Signal, Slot = QtCore.Signal, QtCore.Slot
             qml_folder = Path(QtCore.QLibraryInfo.path(QtCore.QLibraryInfo.LibraryPath.QmlImportsPath))
     except ImportError as error:
-        raise ConfigError(f"The app needs Qt {wanted}: install qml-preview[qt{wanted}]. {error}") from None
+        raise ConfigError(f"The app needs Qt {wanted}: install vif[qt{wanted}]. {error}") from None
     version = wanted
 
 

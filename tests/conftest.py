@@ -8,7 +8,7 @@ os.environ |= {"QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
 
 import pytest
 
-from qml_preview import qt
+from vif import qt
 
 EXAMPLE = Path(__file__).parents[1] / "example"
 
@@ -42,8 +42,8 @@ class App:
         self.write(name, text.replace(old, new))
 
     def configure(self, **fields):
-        config = json.loads((self.folder / "preview.json").read_text()) | fields
-        self.write("preview.json", json.dumps({name: value for name, value in config.items() if value is not None}))
+        config = json.loads((self.folder / "vif.json").read_text()) | fields
+        self.write("vif.json", json.dumps({name: value for name, value in config.items() if value is not None}))
 
     def add_build(self, script, **more):
         """Use a Python script as the build command."""

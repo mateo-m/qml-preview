@@ -554,12 +554,12 @@ class Traces:
 
 # What `runtime.js` shares, in a QML file. Qt 6.12 hides `JSON` and the other global names from a handler that runs while the first row of a view
 # is made, but not the imports of the file.
-RUNTIME = "QmlPreviewRuntime.shared"
+RUNTIME = "VifRuntime.shared"
 
 
 def find_runtime(node):
     """What `runtime.js` shares, at the place of an object. In an inline component, a script that the file imports is null on Qt 5.15."""
-    return f"(QmlPreviewRuntime && {RUNTIME} || JSON.qmlPreview)" if any(part.role == "component" for part in list_around(node)) else RUNTIME
+    return f"(VifRuntime && {RUNTIME} || JSON.vif)" if any(part.role == "component" for part in list_around(node)) else RUNTIME
 
 
 def wrap_start(region, words):

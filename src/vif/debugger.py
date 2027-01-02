@@ -16,7 +16,7 @@ FILE, LOAD, REQUEST, ERROR, RERUN, DIRECTORY, CLEAR_CACHE = range(7)
 # The type of a text in a `QVariant`.
 TEXT = 10
 # A file that opens nothing. The service of Qt 5.15 opens the first QML file that it gets a second time, thus it gets this one.
-BAD_FILE = ":/qml-preview/bad.qml"
+BAD_FILE = ":/vif/bad.qml"
 # A program that is busy for longer does not answer any more.
 ANSWER_LIMIT = 30_000
 
@@ -70,7 +70,7 @@ class Debugger(QtCore.QObject):
         self.start_limit = None
         self.server = QtNetwork.QLocalServer(self)
         self.server.setSocketOptions(QtNetwork.QLocalServer.UserAccessOption)
-        if not self.server.listen(f"qml-preview-{uuid4().hex}"):
+        if not self.server.listen(f"vif-{uuid4().hex}"):
             raise OSError(self.server.errorString())
         self.server.newConnection.connect(self.accept)
 

@@ -15,6 +15,10 @@ if sys.platform != "win32":
 from . import qt
 from .config import read_config
 
+# Every check has new folders, thus Qt never uses its compiled files again. Qt reads the variable once in a process.
+CACHE = TemporaryDirectory(prefix="vif-cache-", ignore_cleanup_errors=True)
+os.environ.setdefault("QML_DISK_CACHE_PATH", CACHE.name)
+
 
 class Check:
     def __init__(self, preview):
@@ -83,7 +87,7 @@ def open_hidden(app, data=None):
         config = read_config(app)
         qt.choose(config.qt)
         from .window import create_app, make_preview
-        create_app(config, "qml-preview-checks")
+        create_app(config, "vif-checks")
         preview = make_preview(config, Path(data or temporary), is_hidden=True)
         preview.start()
         try:

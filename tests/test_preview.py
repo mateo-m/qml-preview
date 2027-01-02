@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from qml_preview import qt
-from qml_preview.check import open_hidden
-from qml_preview.qt import QtCore, QtGui
+from vif import qt
+from vif.check import open_hidden
+from vif.qt import QtCore, QtGui
 
 Qt = QtCore.Qt
 
@@ -195,9 +195,9 @@ def test_a_changed_picture_for_a_dense_screen_replaces_the_old_one(app):
     code = f"""
 import sys
 sys.path[:0] = {[str(Path(__file__).parent)]!r}
-from qml_preview import qt
+from vif import qt
 qt.choose({qt.version})
-from qml_preview.check import open_hidden
+from vif.check import open_hidden
 from test_preview import make_dot, read_corner
 with open_hidden({str(app.folder)!r}) as check:
     print(read_corner(check))

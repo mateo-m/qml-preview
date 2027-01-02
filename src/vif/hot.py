@@ -47,7 +47,7 @@ SCRIPTS = (".js", ".mjs")
 FONTS = (".otf", ".ttc", ".ttf")
 PICTURES = (".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp")
 # In the place where a file imports `runtime.js`.
-IMPORT_PLACE = "/*qml-preview*/"
+IMPORT_PLACE = "/*vif*/"
 # Qt can only delete items.
 NOT_AN_ITEM = re.compile(r"\w*(?:Animation|Animator|Behavior|Binding|Component|Connections|Gradient|Model|Object|Settings|Shortcut|State|Timer|Transition|Translate|Rotation|Scale|Window)")
 # What gets back its first value from `undefined`. Without an anchor, an item stays at its last place.
@@ -223,7 +223,7 @@ def add_script_marks(doc, file, version, traces):
     opened = f"var {code} = {code}_().openScript({json.dumps(file)}, {keys}, {version}, function (_qt) {{ return eval(_qt); }});"
     # Qt 6 warns about a name of a module that comes after its use. In another script, `.pragma` and "use strict" must be the first.
     first, last = (opened, "") if file.endswith(".mjs") else ("", opened)
-    return f"{first}{text.write()}\nfunction {code}_() {{ return JSON.qmlPreview || (JSON.qmlPreview = {idle}); }}\n{last}\n"
+    return f"{first}{text.write()}\nfunction {code}_() {{ return JSON.vif || (JSON.vif = {idle}); }}\n{last}\n"
 
 
 def align(old, new, place, can_mix):
@@ -579,8 +579,8 @@ class Comparison:
             node.uid, node.part = self.count, new.uid if node is not new else self.count
         text = add_marks(self.new, self.file, self.names.version, self.now.traces, new)
         if name:
-            part = text if read_type(new) == "Component" else f"QmlPreview.Component {{ {text} }}"
-            text = f"QmlPreview.QtObject {{ property var part: {part} }}"
+            part = text if read_type(new) == "Component" else f"Vif.Component {{ {text} }}"
+            text = f"Vif.QtObject {{ property var part: {part} }}"
         text = f"{self.write_imports()}{chr(10) * (self.new.find_line(new.start) - 1)}{text}"
         self.add(new, "make", self.new.find_names(new.start, new.end), name=name, made=new.uid, text=text, file=self.file.rpartition("/")[2], drop=drop, before=[*later], after=[*earlier],
                  scopes=[] if name else [*self.list_scopes(new)], known=[] if name else [*self.list_known(new)], **self.names.place(parent))
@@ -596,8 +596,8 @@ class Comparison:
             lines = read_imports(files.docs[file])
             own = [line for line in lines if re.match(r"import\s+(?:[\"']|Qt|fbx\.)", line)]
             if len(own) < len(lines):
-                parts = [f"property QmlPreview.Component _q{at}: QmlPreview.Component {{ {name} {{}} }}" for at, name in enumerate(sorted(names))]
-                yield file.rpartition("/")[2], f"import QtQml 2.15 as QmlPreview; {' '.join(own)} QmlPreview.QtObject {{ {' '.join(parts)} }}"
+                parts = [f"property Vif.Component _q{at}: Vif.Component {{ {name} {{}} }}" for at, name in enumerate(sorted(names))]
+                yield file.rpartition("/")[2], f"import QtQml 2.15 as Vif; {' '.join(own)} Vif.QtObject {{ {' '.join(parts)} }}"
 
     def list_scopes(self, top):
         """The ids outside a new part that the code of each of its objects uses, and the other names.
@@ -649,7 +649,7 @@ class Comparison:
 
     def write_imports(self):
         """All the imports in one line."""
-        return "import QtQml 2.15 as QmlPreview; " + "".join(f"{line} " for line in read_imports(self.new))
+        return "import QtQml 2.15 as Vif; " + "".join(f"{line} " for line in read_imports(self.new))
 
 
 class Hot:
@@ -657,7 +657,7 @@ class Hot:
 
     def __init__(self, folder, place, entry="", is_program=False):
         self.entry, self.is_program = entry, is_program
-        self.runtime = "qrc:/qml-preview/runtime.js" if is_program else Path(__file__).with_name("runtime.js").as_uri()
+        self.runtime = "qrc:/vif/runtime.js" if is_program else Path(__file__).with_name("runtime.js").as_uri()
         self.folder, self.running, self.has_new_font = folder, place / "0", False
         self.version, self.docs, self.plain, self.now = 0, {}, set(), None
         self.names = {}
@@ -726,7 +726,7 @@ class Hot:
         doc = self.docs[name]
         if not doc.root:
             return add_script_marks(doc, name, self.version, self.now.traces)
-        return add_marks(doc, name, self.version, self.now.traces).replace(IMPORT_PLACE, f'import "{self.runtime}" as QmlPreviewRuntime;', 1)
+        return add_marks(doc, name, self.version, self.now.traces).replace(IMPORT_PLACE, f'import "{self.runtime}" as VifRuntime;', 1)
 
     def use_plain(self, name):
         """Qt refuses our additions in this file, thus a change of it needs a new start."""

@@ -3,8 +3,8 @@
 // Runs in the app. The preview calls it in its own engine, or through the QML debugger of a program.
 
 // All the scripts of an engine share the object `JSON`, and it takes new members. A second copy of this file must find the values of the first one.
-var isFirst = !JSON.qmlPreview || JSON.qmlPreview.isIdle;
-var shared = !isFirst && JSON.qmlPreview || (JSON.qmlPreview = {
+var isFirst = !JSON.vif || JSON.vif.isIdle;
+var shared = !isFirst && JSON.vif || (JSON.vif = {
 	readTexts: readTexts, show: show, takePicture: takePicture, press: press, keep: keep, askKeeper: askKeeper, readPlace: readPlace, setPlace: setPlace,
 	makeCodes: makeCodes, open: open, openScript: openScript, enter: enter, enterPaint: enterPaint, update: update,
 	// False while an update runs: a new value must then be there at once.
@@ -42,7 +42,7 @@ function readTexts(page) {
 
 function show(page, problem) {
 	if (!shared.cover) {
-		shared.cover = create("qrc:/qml-preview/Cover.qml", findScreen(page));
+		shared.cover = create("qrc:/vif/Cover.qml", findScreen(page));
 		Qt.createQmlObject('import QtQuick 2.15; Shortcut { sequence: "Esc"; property var cover; enabled: !!cover && cover.isBroken; onActivated: cover.problem = null }', shared.cover).cover = shared.cover;
 	}
 	shared.cover.problem = problem;
@@ -173,7 +173,7 @@ function catchUp(owner) {
 
 	next.forEach(function (update) { early = early.concat(update.readers[owner.file].filter(function (trace) { return lastRun[trace] > owner.start; })); });
 	// The preview reads this, and opens the app again. What opens now has no state to keep, thus its code must not work with the old values.
-	if (reason || early.length) throw Error("qml-preview: " + (reason || readTrace(early[0]) + " ran with an old value"));
+	if (reason || early.length) throw Error("vif: " + (reason || readTrace(early[0]) + " ran with an old value"));
 }
 
 // The code that ran, with the oldest version of it.
@@ -339,7 +339,7 @@ var jobs = {
 
 			shared.isHalf = true;
 
-			var fresh = unit.run("(function (_qt, _qp) { return Qt.createQmlObject(_qt, _qp, Qt.resolvedUrl(" + JSON.stringify(job.file) + ")); })")("import \"" + Qt.resolvedUrl("runtime.js") + "\" as QmlPreviewRuntime; " + job.text, place);
+			var fresh = unit.run("(function (_qt, _qp) { return Qt.createQmlObject(_qt, _qp, Qt.resolvedUrl(" + JSON.stringify(job.file) + ")); })")("import \"" + Qt.resolvedUrl("runtime.js") + "\" as VifRuntime; " + job.text, place);
 
 			if (job.name) {
 				var x = parent.contentX;

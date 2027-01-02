@@ -1,4 +1,4 @@
-"""Read `preview.json`. All the paths of a `Config` are absolute and exist."""
+"""Read `vif.json`. All the paths of a `Config` are absolute and exist."""
 import json
 import re
 from dataclasses import dataclass
@@ -8,7 +8,7 @@ REQUIRED = object()
 
 
 class ConfigError(Exception):
-    """A `preview.json` that cannot be used. The message names the field."""
+    """A `vif.json` that cannot be used. The message names the field."""
 
 
 @dataclass(frozen=True)
@@ -120,9 +120,9 @@ def read_build(file, value):
 
 
 def read_config(path):
-    """Read the `preview.json` at `path`, or the one inside the folder at `path`."""
+    """Read the `vif.json` at `path`, or the one inside the folder at `path`."""
     path = Path(path).resolve()
-    file = path / "preview.json" if path.is_dir() else path
+    file = path / "vif.json" if path.is_dir() else path
     try:
         value = json.loads(file.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:

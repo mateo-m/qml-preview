@@ -6,9 +6,9 @@ from time import monotonic
 import pytest
 from conftest import EXAMPLE, App
 
-from qml_preview import program, qt
-from qml_preview.check import open_hidden
-from qml_preview.qt import QtCore
+from vif import program, qt
+from vif.check import open_hidden
+from vif.qt import QtCore
 
 Qt = QtCore.Qt
 
@@ -284,7 +284,7 @@ def test_the_program_stays_when_its_entry_goes(tasks):
         check.evaluate("draft.text = 'Half a task'")
         (tasks.folder / "qml/Main.qml").unlink()
         check.wait_for_text("Update failed")
-        assert "which is the `entry` of preview.json" in check.problem["message"]
+        assert "which is the `entry` of vif.json" in check.problem["message"]
         assert check.preview.process is process
         tasks.write("qml/Main.qml", good)
         check.wait_until(lambda: not check.problem, "The card stays")

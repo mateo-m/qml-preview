@@ -6,12 +6,12 @@ from time import perf_counter
 
 import pytest
 
-from qml_preview import qt
-from qml_preview.check import open_hidden
-from qml_preview.hot import PARTS, Comparison, Version, add_marks, add_script_marks, read_first
-from qml_preview.qt import QtCore, QtQml, QtTest
-from qml_preview.syntax import Unreadable, read_qml, read_script
-from qml_preview.trace import read_escapes
+from vif import qt
+from vif.check import open_hidden
+from vif.hot import PARTS, Comparison, Version, add_marks, add_script_marks, read_first
+from vif.qt import QtCore, QtQml, QtTest
+from vif.syntax import Unreadable, read_qml, read_script
+from vif.trace import read_escapes
 
 Qt = QtCore.Qt
 
@@ -2005,7 +2005,7 @@ def mark(name, doc):
 def test_our_additions_do_not_move_a_line(text):
     marked = mark("a.qml", read_first("a.qml", text))
     assert marked.count("\n") == text.count("\n")
-    assert "QmlPreviewRuntime" in marked
+    assert "VifRuntime" in marked
 
 
 def test_a_file_that_ends_anywhere_is_refused_or_read():

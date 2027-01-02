@@ -17,7 +17,7 @@ HEIGHT = 720
 
 
 def fetch(url, first=None, size=None):
-    headers = {"User-Agent": "qml-preview"}
+    headers = {"User-Agent": "vif"}
     if size:
         headers["Range"] = f"bytes={first}-{first + size - 1}"
     with urlopen(Request(url, headers=headers), timeout=20) as answer:

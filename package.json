@@ -1,15 +1,15 @@
 {
-  "name": "qml-preview",
+  "name": "vif",
   "version": "0.1.0",
-  "description": "Stand-ins for the fbx QML modules, and a helper for the build command of qml-preview",
+  "description": "Stand-ins for the fbx QML modules, and a helper for the build command of vif",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+ssh://git@github.com/mateo-m/qml-preview.git" },
+  "repository": { "type": "git", "url": "git+ssh://git@github.com/mateo-m/vif.git" },
   "type": "module",
   "engines": { "bun": ">=1.4.5" },
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
   },
-  "files": ["dist", "src/qml_preview/stand_ins"],
+  "files": ["dist", "src/vif/stand_ins"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",

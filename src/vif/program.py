@@ -22,7 +22,7 @@ from .window import RESTORE_LIMIT, Cover, create_window, read_texts
 
 HERE = Path(__file__).parent
 # Our own files, as the program sees them.
-OURS = ":/qml-preview/"
+OURS = ":/vif/"
 # `file:///C:/app/main.qml:12:5: Expected token`, with or without the column. An error of the whole file has no line.
 ERRORS = (re.compile(r"((?:file|qrc):\S.*?):(\d+)(?::(\d+))?:? (.+)"), re.compile(r"((?:file|qrc):\S.*?\.\w+)()(): (.+)"))
 # A program without the QML debugger says nothing about that, and one that waits for something else does not tell for what.
@@ -93,7 +93,7 @@ class ProgramPreview(Preview):
 
     def take_picture(self, file):
         self.ask("takePicture", file)
-        return lambda: self.evaluate("JSON.qmlPreview.isDone") is True
+        return lambda: self.evaluate("JSON.vif.isDone") is True
 
     def show_card(self, problem):
         if self.page is not None:
@@ -144,7 +144,7 @@ class ProgramPreview(Preview):
 
     def read_state(self):
         # A page that still waits for its state has none of its own yet.
-        if self.state is None or self.limit.hasExpired() or self.evaluate("JSON.qmlPreview.isRestored") is True:
+        if self.state is None or self.limit.hasExpired() or self.evaluate("JSON.vif.isRestored") is True:
             return self.ask_keeper("read")
         return self.state
 
@@ -152,7 +152,7 @@ class ProgramPreview(Preview):
         if not self.config.keeper:
             return None
         try:
-            return self.evaluate(f"JSON.qmlPreview.askKeeper({', '.join(map(json.dumps, [name, *values]))})")
+            return self.evaluate(f"JSON.vif.askKeeper({', '.join(map(json.dumps, [name, *values]))})")
         except RuntimeError as error:
             print(error, file=sys.stderr)
             return None
@@ -255,7 +255,7 @@ class ProgramPreview(Preview):
         name = self.config.program[0]
         program = which(str(self.config.file.parent / name)) or which(name)
         if not program:
-            raise Broken(describe(f"The program {name} is not there. Build the app first, or change `program` in preview.json."))
+            raise Broken(describe(f"The program {name} is not there. Build the app first, or change `program` in vif.json."))
         imports = os.pathsep.join(map(str, self.config.imports))
         environment = qt.environment | {
             "QT_FORCE_STDERR_LOGGING": "1",

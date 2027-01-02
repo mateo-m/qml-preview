@@ -1,6 +1,8 @@
-# qml-preview
+# vif
 
-Live preview and hot reload of QML apps, on Qt 5.15 and Qt 6.
+A dev tool for QML apps, with live preview and hot reload. It works with Qt 5.15 and Qt 6.
+
+**Inspired by [Vite](https://vite.dev).** Vite shows each change in the open web page while you edit its code, and vif does the same for QML apps. The name is a nod to it too: *vite* is French for "quickly", and *vif* for "lively". vif is a separate project, with no code from Vite and no ties to its team.
 
 You change a QML file and save it. The app that is open changes at once, and keeps its state.
 
@@ -16,17 +18,17 @@ You change a QML file and save it. The app that is open changes at once, and kee
 Install it with [uv](https://docs.astral.sh/uv/), then open your app:
 
 ```sh
-uv tool install "qml-preview[qt5] @ https://github.com/mateo-m/qml-preview/releases/download/v0.1.0/qml_preview-0.1.0-py3-none-any.whl"
-qml-preview path/to/app
+uv tool install "vif[qt5] @ https://github.com/mateo-m/vif/releases/download/v0.1.0/vif-0.1.0-py3-none-any.whl"
+vif dev path/to/app
 ```
 
 ## Documentation
 
 <!-- code: none -->
 
-Start with [Getting started](https://github.com/mateo-m/qml-preview/wiki/Getting-started). The rest is in the [wiki](https://github.com/mateo-m/qml-preview/wiki): [the configuration](https://github.com/mateo-m/qml-preview/wiki/Configuration), [hot updates](https://github.com/mateo-m/qml-preview/wiki/Hot-updates), [apps with C++ types](https://github.com/mateo-m/qml-preview/wiki/Apps-with-Cpp-types), [tests from a script](https://github.com/mateo-m/qml-preview/wiki/Testing), and [the limits](https://github.com/mateo-m/qml-preview/wiki/Limits).
+Start with [Getting started](https://github.com/mateo-m/vif/wiki/Getting-started). The rest is in the [wiki](https://github.com/mateo-m/vif/wiki): [the configuration](https://github.com/mateo-m/vif/wiki/Configuration), [hot updates](https://github.com/mateo-m/vif/wiki/Hot-updates), [apps with C++ types](https://github.com/mateo-m/vif/wiki/Apps-with-Cpp-types), [tests from a script](https://github.com/mateo-m/vif/wiki/Testing), and [the limits](https://github.com/mateo-m/vif/wiki/Limits).
 
-For apps on phones and other devices, look at [Felgo QML Hot Reload](https://felgo.com/qml-hot-reload) first. It changes any number of devices at once, on all the platforms of Qt, and this package shows one app on one computer. The wiki [compares both, and Qt 6.12](https://github.com/mateo-m/qml-preview/wiki/Compared).
+For apps on phones and other devices, look at [Felgo QML Hot Reload](https://felgo.com/qml-hot-reload) first. It changes any number of devices at once, on all the platforms of Qt, and this package shows one app on one computer. The wiki [compares both, and Qt 6.12](https://github.com/mateo-m/vif/wiki/Compared).
 
 ## License
 

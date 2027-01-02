@@ -15,7 +15,7 @@ from .problem import Broken, describe
 from .qt import QtCore
 
 # In the message of an update that failed in a component that came late.
-LATE = "qml-preview: "
+LATE = "vif: "
 NOTHING_OPEN = "No version of the app is open"
 NO_KEEPER = "The state keeper must be an `Item` with `signal restored()`."
 
@@ -117,7 +117,7 @@ class Preview(QtCore.QObject):
         try:
             return self.config.keeper.read_bytes() if self.config.keeper else b""
         except OSError:
-            raise Broken(describe("The state keeper is not there. Put it back, or remove `keeper` from preview.json.", self.config.keeper)) from None
+            raise Broken(describe("The state keeper is not there. Put it back, or remove `keeper` from vif.json.", self.config.keeper)) from None
 
     def find_problem(self, name, message, line=0, column=0):
         """The problem at a place in the file `name` of the app, or in a file outside it."""
@@ -177,7 +177,7 @@ class Preview(QtCore.QObject):
     def open(self, keeper=None):
         # Windows finds a file whose name has other capitals, and the Player does not. Texts compare as on the Player.
         if self.config.entry.as_posix() not in self.hot.list_names():
-            raise Broken(describe(f"The app has no {self.config.entry}, which is the `entry` of preview.json."))
+            raise Broken(describe(f"The app has no {self.config.entry}, which is the `entry` of vif.json."))
         self.keeper_text = self.read_keeper() if keeper is None else keeper
         hot, self.hot = self.hot, self.hot.copy()
         try:
@@ -214,7 +214,7 @@ class Preview(QtCore.QObject):
                 is_done, self.state = self.state is None, kept
             if not reason:
                 self.is_torn, self.is_held, self.state = False, False, None if is_done else held[1]
-            elif self.evaluate("JSON.qmlPreview.isHalf") is False:
+            elif self.evaluate("JSON.vif.isHalf") is False:
                 # It refused before its first change, thus what the page saves from now on is from a good version.
                 self.is_held, self.state = held
             return reason
@@ -234,7 +234,7 @@ class Preview(QtCore.QObject):
 
     def ask(self, name, *values):
         """Call a function of `runtime.js`."""
-        return self.evaluate(f"JSON.qmlPreview.{name}({', '.join(['this', *map(json.dumps, values)])})")
+        return self.evaluate(f"JSON.vif.{name}({', '.join(['this', *map(json.dumps, values)])})")
 
     def hear_late(self, reason):
         """A component came late, and could not get its updates. More of them can say so before the app opens again."""

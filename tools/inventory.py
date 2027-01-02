@@ -1,10 +1,10 @@
-"""Print the parts that users can use, for wiki-check: the fields of `preview.json`, and what a check can do."""
+"""Print the parts that users can use, for wiki-check: the fields of `vif.json`, and what a check can do."""
 import inspect
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from qml_preview import check, config
+from vif import check, config
 
 SAMPLE = {
     "name": "Clock",
@@ -13,7 +13,7 @@ SAMPLE = {
     "folders": [{"from": "app"}],
     "build": {"command": ["true"]},
 }
-NAMES = {"": "preview.json", "folders[0]": "folders", "build": "build"}
+NAMES = {"": "vif.json", "folders[0]": "folders", "build": "build"}
 
 
 class Listener(config.Fields):
@@ -36,9 +36,9 @@ def list_fields():
         root = Path(folder)
         (root / "app").mkdir()
         (root / "icon.png").touch()
-        (root / "preview.json").write_text(json.dumps(SAMPLE))
+        (root / "vif.json").write_text(json.dumps(SAMPLE))
         config.read_config(root)
-    return [{"name": NAMES[place], "file": "src/qml_preview/config.py", "members": members} for place, members in Listener.found.items()]
+    return [{"name": NAMES[place], "file": "src/vif/config.py", "members": members} for place, members in Listener.found.items()]
 
 
 def get_label(name, member):
@@ -50,7 +50,7 @@ def get_label(name, member):
 
 def list_check():
     members = [{"name": name, "label": get_label(name, member)} for name, member in inspect.getmembers(check.Check) if not name.startswith("_")]
-    return [{"name": "open_hidden", "file": "src/qml_preview/check.py", "members": members}]
+    return [{"name": "open_hidden", "file": "src/vif/check.py", "members": members}]
 
 
 print(json.dumps([*list_fields(), *list_check()]))

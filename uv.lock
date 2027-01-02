@@ -221,58 +221,6 @@ wheels = [
 ]
 
 [[package]]
-name = "qml-preview"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "watchfiles" },
-]
-
-[package.optional-dependencies]
-qt5 = [
-    { name = "pyqt5" },
-    { name = "pyqt5-qt5", marker = "sys_platform == 'win32'" },
-    { name = "pyqt5-sip" },
-]
-qt6 = [
-    { name = "pyside6-essentials" },
-]
-qt6-all = [
-    { name = "pyside6" },
-]
-video = [
-    { name = "av" },
-    { name = "pyqt5" },
-    { name = "pyqt5-qt5", marker = "sys_platform == 'win32'" },
-    { name = "pyqt5-sip" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "av", marker = "extra == 'video'", specifier = "==19.1.0" },
-    { name = "pyqt5", marker = "extra == 'qt5'", specifier = "==5.15.11" },
-    { name = "pyqt5-qt5", marker = "sys_platform == 'win32' and extra == 'qt5'", specifier = "==5.15.2" },
-    { name = "pyqt5-sip", marker = "extra == 'qt5'", specifier = "==12.17.0" },
-    { name = "pyside6", marker = "extra == 'qt6-all'", specifier = "==6.12.1" },
-    { name = "pyside6-essentials", marker = "extra == 'qt6'", specifier = "==6.12.1" },
-    { name = "qml-preview", extras = ["qt5"], marker = "extra == 'video'" },
-    { name = "watchfiles", specifier = ">=1.3,<2" },
-]
-provides-extras = ["qt5", "qt6", "qt6-all", "video"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-]
-
-[[package]]
 name = "ruff"
 version = "0.17.8"
 source = { registry = "https://pypi.org/simple" }
@@ -316,6 +264,58 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5", size = 113555, upload-time = "2026-07-02T08:40:05.92Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", size = 45571, upload-time = "2026-07-02T08:40:04.659Z" },
+]
+
+[[package]]
+name = "vif"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "watchfiles" },
+]
+
+[package.optional-dependencies]
+qt5 = [
+    { name = "pyqt5" },
+    { name = "pyqt5-qt5", marker = "sys_platform == 'win32'" },
+    { name = "pyqt5-sip" },
+]
+qt6 = [
+    { name = "pyside6-essentials" },
+]
+qt6-all = [
+    { name = "pyside6" },
+]
+video = [
+    { name = "av" },
+    { name = "pyqt5" },
+    { name = "pyqt5-qt5", marker = "sys_platform == 'win32'" },
+    { name = "pyqt5-sip" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "av", marker = "extra == 'video'", specifier = "==19.1.0" },
+    { name = "pyqt5", marker = "extra == 'qt5'", specifier = "==5.15.11" },
+    { name = "pyqt5-qt5", marker = "sys_platform == 'win32' and extra == 'qt5'", specifier = "==5.15.2" },
+    { name = "pyqt5-sip", marker = "extra == 'qt5'", specifier = "==12.17.0" },
+    { name = "pyside6", marker = "extra == 'qt6-all'", specifier = "==6.12.1" },
+    { name = "pyside6-essentials", marker = "extra == 'qt6'", specifier = "==6.12.1" },
+    { name = "vif", extras = ["qt5"], marker = "extra == 'video'" },
+    { name = "watchfiles", specifier = ">=1.3,<2" },
+]
+provides-extras = ["qt5", "qt6", "qt6-all", "video"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
 ]
 
 [[package]]

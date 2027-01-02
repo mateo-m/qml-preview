@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from qml_preview import stand_ins_folder
+from vif import stand_ins_folder
 
 FOLDER = Path(__file__).parent
 

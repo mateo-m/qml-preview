@@ -14,7 +14,7 @@ os.environ["QT_SCALE_FACTOR"] = "1.6"
 from PyQt5.QtCore import QEventLoop, QRect, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter
 
-from qml_preview.check import open_hidden
+from vif.check import open_hidden
 
 ROOT = Path(__file__).resolve().parents[1]
 RATE = 25
@@ -155,7 +155,7 @@ try:
     file = root / "app/main.qml"
     file.write_text(CODE, encoding="utf-8")
     (root / "app/Label.qml").write_text(LABEL, encoding="utf-8")
-    (root / "preview.json").write_text(CONFIG)
+    (root / "vif.json").write_text(CONFIG)
     copyfile(ROOT / "example/app/icon.png", root / "icon.png")
     with open_hidden(root) as check:
         encoder = subprocess.Popen(

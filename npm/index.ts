@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 /** The folder with the `fbx` modules, for `qml -I` and `qmltestrunner -import`. */
-export const standInsFolder = fileURLToPath(new URL("../src/qml_preview/stand_ins", import.meta.url));
+export const standInsFolder = fileURLToPath(new URL("../src/vif/stand_ins", import.meta.url));
 
 export type Problem = {
   message: string;
@@ -52,7 +52,7 @@ const getProblem = (error: unknown): Problem => {
 };
 
 /**
- * Serves the builds that `qml-preview` asks for. `build` gives the folder with its result.
+ * Serves the builds that `vif` asks for. `build` gives the folder with its result.
  * An error that it throws goes to the preview, with the place that esbuild or Babel gives.
  */
 export const serveBuilds = async (build: () => string | Promise<string>) => {
