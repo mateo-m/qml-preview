@@ -27,6 +27,8 @@ class Live(QtCore.QObject):
     def __init__(self, config, parent):
         super().__init__(parent)
         self.config, self.stop, self.built = config, Event(), None
+        # How many times in a row the watcher could not start.
+        self.failures = 0
         # Whether the window is done with the last version. Until then, a build must not replace its files.
         self.is_taken = Event()
         self.is_taken.set()
@@ -63,8 +65,11 @@ class Live(QtCore.QObject):
         while not self.stop.is_set():
             try:
                 self.follow_folders(self.find_tops())
-            except (FileNotFoundError, PermissionError):
-                # The folder around a folder can be away for a moment too.
+            except OSError as error:
+                # A folder can be away for a moment, and a network drive too.
+                self.failures += 1
+                if self.failures == 10:
+                    self.prepared.emit(Broken(describe(f"The preview cannot follow the files of the app: {error}")))
                 self.stop.wait(.1)
             # The next version needs a build of the new folder. `close` can also come just before a build starts the command.
             self.built = None
@@ -84,6 +89,7 @@ class Live(QtCore.QObject):
         # `watchfiles` looks at `stop` only when it wakes, thus a longer wait would also hold `close`.
         # It answers after `step` milliseconds without another change, because an editor can write a file in parts.
         for changes in watch(*tops, watch_filter=self.is_source, stop_event=self.stop, step=20, rust_timeout=100, yield_on_timeout=True):
+            self.failures = 0
             if is_first or changes:
                 is_first = False
                 self.is_taken.wait()

@@ -157,17 +157,16 @@ class Preview(QtCore.QObject):
                 raise prepared
             self.files, keeper = prepared, self.read_keeper()
             before = write_version(prepared, self.folder)
-            if before or not self.is_loaded() or keeper != self.opened_keeper:
+            if before or self.is_torn or not self.is_loaded() or keeper != self.opened_keeper:
                 try:
                     if not self.is_loaded():
                         done = "opened"
                     else:
-                        reason = self.update(before)
+                        reason = "the last update stopped in the middle" if self.is_torn else self.update(before)
                         done = f"opened again: {reason}" if reason else "hot update"
                     if done != "hot update":
                         self.open()
                 except (Broken, OSError) as error:
-                    # Another program, such as a virus scanner, can keep one of our copies for itself.
                     self.is_torn = self.is_torn or isinstance(error, OSError)
                     put_back(self.folder, before)
                     if was_loaded:
@@ -176,6 +175,8 @@ class Preview(QtCore.QObject):
                 self.tell(start, done)
             self.show_problem(None)
         except (Broken, OSError) as error:
+            # Another program, such as a virus scanner, can keep one of our copies for itself. They can then be of two versions.
+            self.is_torn = self.is_torn or isinstance(error, OSError)
             if self.is_open():
                 self.show_problem(read_problem(error))
         finally:

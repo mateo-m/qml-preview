@@ -11,6 +11,7 @@ import pytest
 from vif import preview as preview_module
 from vif import qt
 from vif.check import open_hidden
+from vif.live import Live
 from vif.qt import QtCore, QtGui
 
 Qt = QtCore.Qt
@@ -447,9 +448,27 @@ def test_another_program_keeps_a_file_for_itself_while_the_preview_reads_it(app,
             app.write("app/Title.qml", good.replace("48", "47" if is_ours else "48 48"))
             problem = wait_for_card(check)
         assert not problem["code"]
-        app.write("app/Title.qml", good.replace("48", "46"))
+        if is_ours:
+            # The edit that failed must not get lost when another file is the next one.
+            app.change("app/main.qml", '"Count "', '"Total "')
+            check.wait_for_text("Total 0")
+            assert not check.problem
+            assert "47" in (preview.hot.running / "Title.qml").read_text()
+            assert check.updates[-1].startswith("opened again: ")
+        else:
+            app.write("app/Title.qml", good.replace("48", "46"))
+            check.wait_until(lambda: not check.problem, "The card stays")
+
+
+def test_a_folder_that_the_preview_cannot_follow_for_a_while(app):
+    with open_hidden(app.folder) as check:
+        with pytest.MonkeyPatch.context() as patch:
+            def refuse(self):
+                raise OSError("The network name is no longer available")
+            patch.setattr(Live, "find_tops", refuse)
+            app.change("app/main.qml", '"Count "', '"Total "')
+            check.wait_until(lambda: check.problem and "network name" in check.problem["message"], "No card")
         check.wait_until(lambda: not check.problem, "The card stays")
-        app.change("app/main.qml", '"Count "', '"Total "')
         check.wait_for_text("Total 0")
 
 
