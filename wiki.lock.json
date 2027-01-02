@@ -13,7 +13,7 @@
   "src/vif/__init__.py": "33f298c68edd",
   "src/vif/__main__.py": "8b6fa0703896",
   "src/vif/build.py": "e5ea5ac67607",
-  "src/vif/check.py": "e42411369a69",
+  "src/vif/check.py": "045894a8fbb2",
   "src/vif/config.py": "b150433bc682",
   "src/vif/conflict.py": "e334a9f074f7",
   "src/vif/debugger.py": "69d0c22875fb",
@@ -324,7 +324,7 @@
     "src/vif/__main__.py#read_arguments": "4cc6c97f9370",
     "src/vif/__main__.py#show_error": "1898f9078f79",
     "src/vif/config.py#ConfigError": "5cf63015a9b5",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/window.py#create_app": "eb3d14f5a633",
     "src/vif/window.py#find_data_folder": "1c6433e06b83",
     "src/vif/window.py#make_preview": "4fce8f6b4372"
@@ -422,7 +422,7 @@
     "src/vif/__main__.py#read_arguments": "4cc6c97f9370",
     "src/vif/__main__.py#show_error": "1898f9078f79",
     "src/vif/config.py#ConfigError": "5cf63015a9b5",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/window.py#create_app": "eb3d14f5a633",
     "src/vif/window.py#find_data_folder": "1c6433e06b83",
     "src/vif/window.py#make_preview": "4fce8f6b4372"
@@ -442,7 +442,7 @@
     "src/vif/config.py#ConfigError": "5cf63015a9b5",
     "src/vif/install.py#SCRIPT": "d41783483fc7",
     "src/vif/install.py#install": "2a62fe1f71f0",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/video.py#add_library": "3e53c0e09cd9",
     "src/vif/window.py#create_app": "eb3d14f5a633",
     "src/vif/window.py#find_data_folder": "1c6433e06b83",
@@ -745,7 +745,7 @@
     "src/vif/__main__.py#show_error": "1898f9078f79",
     "src/vif/config.py#ConfigError": "5cf63015a9b5",
     "src/vif/hot.py#refuse_drawn": "47e48e7321c1",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/runtime.js#clock": "f89954a7a51f",
     "src/vif/stand_ins/fbx/application/Application.qml": "a4e63e361ed4",
     "src/vif/stand_ins/fbx/application/Application.qml#color": "d7ccfe8e1949",
@@ -1945,7 +1945,7 @@
     "src/vif/config.py#read_build": "2c242b01afdb",
     "src/vif/config.py#read_config": "2a1eca9d08e0",
     "src/vif/config.py#read_folder": "bf5b8e3f9eeb",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/qt.py#evaluate": "0732e563db91",
     "src/vif/qt.py#version": "77244eec02eb",
     "src/vif/qt.py#wait": "fce5169ba5a0"
@@ -1964,7 +1964,7 @@
    "code": {
     ".github/workflows/ci.yml#jobs.program": "4e59ce4f7f68",
     "pyproject.toml#project.optional-dependencies": "44f6cb079bb9",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/qt.py#evaluate": "0732e563db91",
     "src/vif/qt.py#version": "77244eec02eb",
     "src/vif/qt.py#wait": "fce5169ba5a0"
@@ -1992,7 +1992,7 @@
     "src/vif/__main__.py#read_arguments": "4cc6c97f9370",
     "src/vif/__main__.py#show_error": "1898f9078f79",
     "src/vif/config.py#ConfigError": "5cf63015a9b5",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/window.py#create_app": "eb3d14f5a633",
     "src/vif/window.py#find_data_folder": "1c6433e06b83",
     "src/vif/window.py#make_preview": "4fce8f6b4372"
@@ -2021,7 +2021,7 @@
     "src/vif/program.py#OURS": "922cf7bc92e9",
     "src/vif/program.py#ProgramPreview.check": "9bfc03f22de1",
     "src/vif/program.py#ProgramPreview.compile": "35f1daaf5579",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/window.py#WindowPreview.check": "dc9be7f1eeae",
     "src/vif/window.py#WindowPreview.find_place": "e3c19bc2e106",
     "src/vif/window.py#create_app": "eb3d14f5a633",
@@ -2033,8 +2033,7 @@
    "text": "477920deae6b",
    "code": {
     "npm/index.ts#Problem": "975f60306df4",
-    "src/vif/check.py": "dee3cbb37b26",
-    "src/vif/check.py#CACHE": "63356423e949",
+    "src/vif/check.py": "ff6812aed20f",
     "src/vif/check.py#Check": "53594c6222ee",
     "src/vif/check.py#Check.__init__": "8abd2655453e",
     "src/vif/check.py#Check.evaluate": "898f94c213c7",
@@ -2052,7 +2051,7 @@
     "src/vif/preview.py#Preview.take": "486a2ea610b8",
     "src/vif/problem.py#Broken": "9bfeb4a61d23",
     "src/vif/problem.py#Broken.__init__": "08159b415342",
-    "src/vif/qt.py#choose": "2cff1b27fdd2",
+    "src/vif/qt.py#choose": "0966620f81f0",
     "src/vif/window.py#create_app": "eb3d14f5a633",
     "src/vif/window.py#make_preview": "4fce8f6b4372"
    }

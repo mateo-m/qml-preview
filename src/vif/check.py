@@ -15,10 +15,6 @@ if sys.platform != "win32":
 from . import qt
 from .config import read_config
 
-# Every check has new folders, thus Qt never uses its compiled files again. Qt reads the variable once in a process.
-CACHE = TemporaryDirectory(prefix="vif-cache-", ignore_cleanup_errors=True)
-os.environ.setdefault("QML_DISK_CACHE_PATH", CACHE.name)
-
 
 class Check:
     def __init__(self, preview):

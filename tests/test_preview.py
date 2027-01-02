@@ -19,6 +19,16 @@ def wait_for_card(check):
     return check.problem
 
 
+def test_qt_keeps_no_compiled_files_that_another_window_can_replace(app, tmp_path):
+    # Qt reads the variables once, thus the app opens in a process of its own, without the ones that this process has set.
+    variables = {name: value for name, value in os.environ.items() if name != "QML_DISABLE_DISK_CACHE"}
+    script = "import sys\nfrom vif.check import open_hidden\nwith open_hidden(sys.argv[1]) as check: print(check.updates)"
+    done = subprocess.run([sys.executable, "-c", script, str(app.folder)], env=variables | {"QML_DISK_CACHE_PATH": str(tmp_path / "compiled")},
+                          capture_output=True, encoding="utf-8", timeout=60)
+    assert "['opened']" in done.stdout, done.stderr
+    assert not list(tmp_path.rglob("*.qmlc"))
+
+
 def test_opens_the_app_and_gives_it_the_keys_of_the_remote(app):
     with open_hidden(app.folder) as check:
         assert check.read_texts() == ["Home", "Count 0", "Best 0"]
