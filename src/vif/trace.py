@@ -38,6 +38,9 @@ LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", 
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
 # Code cannot give the first values of a new object without one of these words: `createObject(parent, { width: 5 })`.
 CREATORS = {"createObject", "incubateObject", "push", "pushItem", "pushItems", "replace", "replaceCurrentItem", "setInitialProperties", "setSource"}
+# These give an object with a place or a size, which code can change and give to a new object: `createObject(parent, mapToItem(page, 0, 0))`.
+PLACERS = {"mapFromGlobal", "mapFromItem", "mapToGlobal", "mapToItem", "point", "rect", "size"}
+PLACE = {"height", "width", "x", "y"}
 # Numbers that Qt gives.
 NUMBERS = {"count", "currentIndex", "index", "length"}
 # How a list, an object without functions of Qt, and the answer of a server start.
@@ -299,6 +302,18 @@ class Reader:
         return before.text in (";", "}", ")", "else", "do") or self.tokens[at].is_on_new_line and (
             before.text in LINE_ENDS or before.ends_expression and before.text not in KEYWORDS)
 
+    def find_set(self, at):
+        """The name after the last point that the sign at `at` changes, as in `card.x = 5`, `card["x"] += 5`, `card.x++` and `++card.x`."""
+        if self.text(at) in ("++", "--") and not (at and self.tokens[at - 1].ends_expression and not self.tokens[at].is_on_new_line):
+            end = at + 1
+            while self.text(end + 1) in (".", "?.", "[", "("):
+                end = end + 2 if self.text(end + 1) in (".", "?.") else self.pairs.get(end + 1, end + 1)
+        else:
+            end = at - 1
+        if self.text(end) == "]":
+            return self.text(end - 1).strip("\"'")
+        return self.text(end) if self.is_member(end) else ""
+
     def find_bound(self, at):
         """The id and the name that get a binding from the `Qt.binding` at `at`. Only a value of an object uses a binding up, so it must not be able to go to
         a variable, a plain object, or code that passes it on."""
@@ -345,8 +360,8 @@ class Reader:
                 region.bound.add(("", ""))
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
-            if name == "=" and (self.is_member(at - 1) or self.text(at - 1) == "]"):
-                region.sets.add(self.text(at - 1 if self.is_member(at - 1) else at - 2).strip("\"'"))
+            if name in ASSIGNS:
+                region.sets.add(self.find_set(at))
             return
         if token.kind == "text" and re.search(r"\bbinding\b", read_escapes(name)):
             # `Qt["binding"]`, and `Qt.createQmlObject("...")`
@@ -371,6 +386,8 @@ class Reader:
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
             return
+        if is_call and name in PLACERS:
+            region.keys |= PLACE
         if not is_member and self.is_local(at):
             return
         if not is_member:

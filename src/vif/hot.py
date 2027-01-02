@@ -355,11 +355,14 @@ class Comparison:
         params = re.sub(r":\s*[\w.<>]+", "", function.params)
         return {"trace": self.names.trace(node, function.name), "code": f"function {params} {{{self.text.write(function.start, function.end)}\n}}"}
 
+    def refuse_other(self, node):
+        """The app looks for an object of such a component from the outside, and can find another one with its name."""
+        if node.id and self.now.files.count_name(node.id) > 1 and any(not is_unit(part) and self.now.files.is_component(part) for part in list_around(node)):
+            raise Conflict(f"{self.find_place(node)} is in a component, and something else also has the name {node.id}")
+
     def add(self, node, do, used, **fields):
         """`used` has the names in the code of the job."""
-        # With two objects of this name, the app can find the one outside the component.
-        if node.id and not self.new.ids[node.id] and any(not is_unit(part) and self.now.files.is_component(part) for part in list_around(node)):
-            raise Conflict(f"{self.find_place(node)} is in a component, and {node.id} is also the id of another object")
+        self.refuse_other(node)
         ids = sorted(used & self.new.ids.keys())
         self.uses.append((node, ids))
         self.jobs.append({"do": do, **self.names.place(node), "names": ids, **fields})
@@ -562,6 +565,7 @@ class Comparison:
 
     def make(self, new, later, earlier=(), drop=None, name=""):
         parent, place = new.parent, self.find_place(new)
+        self.refuse_other(parent)
         types = {read_type(node) for node in new.walk()}
         if new.on or read_type(new) in CLOSED or not is_open(parent) or types & {name for node in self.new.nodes for name in node.components}:
             raise Cold(f"{place} is new")

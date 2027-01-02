@@ -1148,6 +1148,23 @@ def test_code_gives_a_first_value_from_anywhere(app, line):
         assert check.read_texts() == ["set"]
 
 
+@pytest.mark.parametrize("is_late", [False, True])
+@pytest.mark.parametrize(("code", "x"), [
+    ("values.x++", 181), ("++values.x", 181),
+    ("values['x'] -= 5", 175), ("const all = [values]; --all[0].x", 179),
+    ("values = Qt.point(180, 0)", 180), ("values = this.mapToItem(null, 180, 0)", 180)])
+def test_code_changes_a_first_value_before_it_gives_it(app, code, x, is_late):
+    write_app(app, f"Item {{ id: root; property var made; Component {{ id: page; Card {{}} }}\nfunction open(values) {{ {code}; made = page.createObject(root, values) }} }}", {
+        "Card.qml": "import QtQuick 2.15\nItem { x: 0 }"})
+    with open_hidden(app.folder) as check:
+        if not is_late:
+            check.evaluate("open({ x: 180 })")
+        save(check, app, "Card.qml", "x: 0", "x: 25")
+        if not check.evaluate("Boolean(made)"):
+            check.evaluate("open({ x: 180 })")
+        assert check.evaluate("made.x") == x
+
+
 @pytest.mark.parametrize("line", ["Card {} Component.onCompleted: console.log({ size: 5 }.size)", "Card {} property var all: []; Component.onCompleted: all.push({ size: 5 })"])
 def test_code_gives_no_first_value(app, line):
     write_app(app, f"Item {{ {line} }}", {"Card.qml": FIRST_VALUE})
@@ -1334,6 +1351,46 @@ def test_a_page_has_the_id_of_an_object_outside_it(app, names):
         if len(check.read_texts()) < 2:
             check.evaluate("children[1].open()")
         assert sorted(check.read_texts()) == ["new", "outside"]
+
+
+@pytest.mark.parametrize("line", ["Text { id: title; text: 'outside' }", "property string title: 'outside'; Text { text: parent.title }"])
+def test_a_page_has_the_id_of_something_in_the_file_around_its_own(app, line):
+    write_app(app, f"Item {{ property alias panel: box; Panel {{ id: box }} {line} }}", {
+        "Nav.qml": OPEN, "Panel.qml": "import QtQuick 2.15\nimport QtQuick.Controls 2.15\nItem { StackView { id: stack } property alias nav: bar; Nav { id: bar; Text { id: title; text: 'old' } } }"})
+    with open_hidden(app.folder) as check:
+        check.evaluate("panel.nav.open()")
+        save(check, app, "Panel.qml", "'old'", "'new'")
+        if len(check.read_texts()) < 2:
+            check.evaluate("panel.nav.open()")
+        assert sorted(check.read_texts()) == ["new", "outside"]
+
+
+def test_a_new_child_goes_into_the_page_and_not_into_the_object_with_its_id(app):
+    write_app(app, "import QtQuick.Controls 2.15\nItem { StackView { id: stack } Nav { Text { id: title; text: 'old' } } Text { id: title; text: 'outside' } }", {"Nav.qml": OPEN})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[1].open()")
+        save(check, app, "main.qml", "'old' }", "'old'; Text { text: 'child' } }")
+        assert check.evaluate("children[2].children.length") == 0
+
+
+def test_a_view_and_a_list_of_values_have_the_same_name(app):
+    write_app(app, """Item { id: root; Component.onCompleted: page.createObject(root, rows.get(0)); Component { id: page; Card {} }
+ListModel { id: rows; ListElement { text: 'set' } } }""", {
+        "model/Entry.qml": "import QtQml 2.15\nQtObject {}", "views/Entry.qml": "import QtQuick 2.15\nText {}",
+        "Card.qml": "import QtQuick 2.15\nimport 'views' as Views\nViews.Entry { text: 'old' }"})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["set"]
+        save(check, app, "Card.qml", "'old'", "'new'")
+        assert check.read_texts() == ["set"]
+
+
+def test_many_files_with_a_type_of_the_same_name_take_no_time(app):
+    write_app(app, "import QtQuick.Controls 2.15\nItem { Component { id: page; Item {} } function go() { page.createObject(this) } Screen0 {} }", {
+        f"Screen{at}.qml": "import QtQuick 2.15\nimport QtQuick.Controls 2.15 as Controls\nItem { component Button: Controls.Button {} Button { Text { text: 'old' } } }" for at in range(12)})
+    with open_hidden(app.folder) as check:
+        started = perf_counter()
+        assert save(check, app, "Screen0.qml", "'old'", "'new'") == HOT
+        assert perf_counter() - started < 5
 
 
 @pytest.mark.parametrize(("line", "word"), [

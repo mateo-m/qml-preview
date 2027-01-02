@@ -1,6 +1,6 @@
 """Find what else can set a value: Qt itself, the users of a component, a state, a binding or an animation."""
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import cached_property
 from posixpath import basename
 
@@ -36,6 +36,7 @@ GROUPS = {"anchors", "border", "down", "drag", "easing", "font", "icon", "layer"
 # These set values that they do not name.
 MOVERS = {"ParentChange": ["x", "y", "width", "height", "scale", "rotation"], "PathAnimation": ["x", "y", "rotation"]}
 PICTURE_TYPES = {"AnimatedImage", "BorderImage", "Image"}
+DATA_TYPES = {"ListElement", "QtObject"}
 # Which anchors, together, set a value.
 OWNERS = {
     "width": ({"fill"}, {"left", "right"}), "height": ({"fill"}, {"top", "bottom"}),
@@ -180,6 +181,14 @@ class Files:
         self.makes = made
 
     @cached_property
+    def named(self):
+        return Counter(name for node in self.files for name in (node.id, *node.declared, *node.functions))
+
+    def count_name(self, name):
+        """How many objects, properties and functions have this name."""
+        return self.named[name]
+
+    @cached_property
     def given(self):
         """The names that code can give, in three groups. Those of an object have its number, so that a second one with the same name counts as new. The
         objects of a new version only have their numbers after the comparison."""
@@ -202,16 +211,16 @@ class Files:
         names = {name for name, value in node.parent.values.items() if node in value.nodes}
         return names or self.find_slots(read_type(node.parent))
 
-    def find_slots(self, kind, seen=()):
-        found = {HOLDS_COMPONENT[kind]} - {""} if kind in HOLDS_COMPONENT else set()
-        for root in self.roots.get(kind, ()):
-            if root in seen:
-                continue
-            if any("default" in header for header in root.declared.values()):
-                found |= {self.slots.find_default(root)} - {""}
-            else:
-                found |= self.find_slots(read_type(root), (*seen, root))
-        return found
+    def find_slots(self, kind):
+        found, kinds = set(), [kind]
+        for kind in kinds:
+            found.add(HOLDS_COMPONENT.get(kind, ""))
+            for root in self.roots.get(kind, ()):
+                if any("default" in header for header in root.declared.values()):
+                    found.add(self.slots.find_default(root))
+                elif read_type(root) not in kinds:
+                    kinds.append(read_type(root))
+        return found - {""}
 
     def is_component(self, node):
         """Whether it is the top of a component, also where only the type around it makes it one."""
@@ -231,11 +240,16 @@ class Files:
                    for name in self.find_holders(node))
 
     def is_data(self, node):
-        return any(read_type(part) in ("ListElement", "QtObject") for part in (node, *self.list_bases(node)))
+        return any(read_type(part) in DATA_TYPES for part in (node, *self.list_bases(node)))
+
+    def is_only_data(self, node):
+        """Whether each object that can be its type is data. A view and a list of values can have the same name."""
+        return all(read_type(part) in DATA_TYPES or any(root is not part for root in self.roots.get(read_type(part), ()))
+                   for part in (node, *self.list_bases(node)))
 
     def can_make(self, node, name):
         """Whether code can make an object with a first value of this name. A server can also give the name of a property of the app."""
-        return name in self.keys or name in self.roles and not self.is_data(node) or node in self.made and any(
+        return name in self.keys or name in self.roles and not self.is_only_data(node) or node in self.made and any(
             name in part.declared for part in (node, *self.list_bases(node)))
 
     def list_users(self, node, seen=()):
