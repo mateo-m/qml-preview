@@ -69,6 +69,19 @@ def test_a_save_of_a_screen_does_not_build(app):
         assert check.sees("hello, build 1")
 
 
+def test_another_folder_in_the_place_of_a_watched_one_builds_again(app):
+    prepare(app)
+    app.write("other/words.txt", "bye")
+    with open_hidden(app.folder) as check:
+        assert check.sees("hello, build 1")
+        (app.folder / "src").rename(app.folder / "old")
+        (app.folder / "other").rename(app.folder / "src")
+        # The command starts again, because its own folder can also be another one.
+        check.wait_for_text("bye, build 1")
+        app.write("src/words.txt", "back")
+        check.wait_for_text("back, build 2")
+
+
 def test_a_change_of_the_command_starts_it_again(app):
     prepare(app)
     with open_hidden(app.folder) as check:

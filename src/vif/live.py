@@ -66,9 +66,10 @@ class Live(QtCore.QObject):
             except (FileNotFoundError, PermissionError):
                 # The folder around a folder can be away for a moment too.
                 self.stop.wait(.1)
-        # `close` can come just before a build starts the command.
-        if self.builder:
-            self.builder.close()
+            # The next version needs a build of the new folder. `close` can also come just before a build starts the command.
+            self.built = None
+            if self.builder:
+                self.builder.close()
 
     def find_tops(self):
         """The folders to watch, and which folder each of them is now."""

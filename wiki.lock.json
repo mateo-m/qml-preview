@@ -952,7 +952,7 @@
     "src/vif/live.py#Live.__init__": "612b8723dea1",
     "src/vif/live.py#Live.close": "cdb73aeebadd",
     "src/vif/live.py#Live.find_tops": "6f3ee454b233",
-    "src/vif/live.py#Live.follow": "af313cddcf40",
+    "src/vif/live.py#Live.follow": "ab4bf148c14c",
     "src/vif/live.py#Live.follow_folders": "e235e59ac94d",
     "src/vif/live.py#Live.is_source": "bde7741c0781",
     "src/vif/live.py#Live.prepare": "264a98b0d149",
