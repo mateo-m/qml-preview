@@ -23,18 +23,27 @@ NO_KEEPER = "The state keeper must be an `Item` with `signal restored()`."
 SINGLETON = re.compile(rb"^\s*pragma\s+Singleton\b;?", re.MULTILINE)
 
 
-def put_back(before):
-    for file, data in before.items():
+def put_back(folder, before):
+    """`before` has names and not paths, because `Title.qml` and `title.qml` are one path on Windows."""
+    for name, data in before.items():
         if data is None:
-            file.unlink(missing_ok=True)
-        else:
-            file.write_bytes(data)
+            (folder / name).unlink(missing_ok=True)
+    for name, data in before.items():
+        if data is not None:
+            (folder / name).write_bytes(data)
 
 
 def write_version(files, folder):
     """Write only what is different, and give what was there before. Qt reads unchanged files from its cache."""
     before = {}
     try:
+        # First, because Windows keeps the capitals of a file that is there.
+        for file in [*folder.rglob("*")]:
+            name = file.relative_to(folder).as_posix()
+            if file.is_file() and name not in files:
+                data = file.read_bytes()
+                file.unlink()
+                before[name] = data
         for name, source in files.items():
             file = folder / name
             is_there = file.is_file()
@@ -42,15 +51,10 @@ def write_version(files, folder):
                 continue
             data = file.read_bytes() if is_there else None
             file.parent.mkdir(parents=True, exist_ok=True)
-            before[file] = data
+            before[name] = data
             copyfile(source, file)
-        for file in [*folder.rglob("*")]:
-            if file.is_file() and file.relative_to(folder).as_posix() not in files:
-                data = file.read_bytes()
-                file.unlink()
-                before[file] = data
     except OSError as error:
-        put_back(before)
+        put_back(folder, before)
         raise Broken(describe(str(error))) from None
     return before
 
@@ -156,7 +160,7 @@ class Preview(QtCore.QObject):
                     if done != "hot update":
                         self.open()
                 except Broken:
-                    put_back(before)
+                    put_back(self.folder, before)
                     if was_loaded:
                         self.recover()
                     raise
@@ -185,7 +189,7 @@ class Preview(QtCore.QObject):
         except Broken:
             if self.is_loaded() and self.hot.running == hot.running:
                 # The open app still is the version of `hot`, and can read its other files later.
-                put_back(self.hot.before)
+                put_back(self.hot.running, self.hot.before)
                 self.hot = hot
             else:
                 # A new font needs another folder, and the fonts of the open app are gone.
@@ -200,8 +204,8 @@ class Preview(QtCore.QObject):
         if self.read_keeper() != self.opened_keeper:
             return "the state keeper changed"
         try:
-            self.check([path.relative_to(self.folder).as_posix() for path in before if path.is_file()])
-            update = self.hot.plan(before, bool(self.config.keeper))
+            self.check([*before.keys() & {*self.hot.list_names()}])
+            update = self.hot.plan(before, self.opened_keeper.decode("utf-8", "replace"))
             self.hot.write(update)
             held = self.is_held, self.state
             self.keep_state()

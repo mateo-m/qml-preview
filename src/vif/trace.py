@@ -4,6 +4,7 @@ A binding runs again when a value that it reads changes. Other code does not. Th
 code, `enter`, and never touches what comes after it. `runtime.js` then knows which code ran already: a change of that code
 needs a new start of the app.
 """
+import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -36,11 +37,14 @@ CHANGERS = {"add", "clear", "delete", "fill", "pop", "push", "reverse", "set", "
 # These only read.
 LOOKUPS = {"advanceWidth", "boundingRect", "childAt", "contains", "elidedText", "indexAt", "itemAt", "itemAtIndex", "mapFromGlobal", "mapFromItem",
            "mapToGlobal", "mapToItem", "nextItemInFocusChain", "positionAt", "positionToRectangle", "tightBoundingRect"}
-# Code cannot give the first values of a new object without one of these words: `createObject(parent, { width: 5 })`.
-CREATORS = {"createObject", "incubateObject", "push", "pushItem", "pushItems", "replace", "replaceCurrentItem", "setInitialProperties", "setSource"}
-# These give an object with a place or a size, which code can change and give to a new object: `createObject(parent, mapToItem(page, 0, 0))`.
-PLACERS = {"mapFromGlobal", "mapFromItem", "mapToGlobal", "mapToItem", "point", "rect", "size"}
-PLACE = {"height", "width", "x", "y"}
+# Code gives the first values of a new object with one of these: `createObject(parent, { width: 5 })`. The number tells where the values start, and -1 that
+# they can be anywhere among other things.
+CREATORS = {"createObject": 1, "incubateObject": 1, "setSource": 1, "setInitialProperties": 0, "push": -1, "pushItem": -1, "pushItems": -1, "replace": -1,
+            "replaceCurrentItem": -1}
+# Lists and texts have these too.
+COMMON = {"push", "replace"}
+# A text with code, or with the name of a function: `comp["createObject"]`.
+HIDDEN_CREATOR = re.compile(rf"(?:{'|'.join(CREATORS.keys() - COMMON)})(?:$|\s*\()|\b(?:{'|'.join(sorted(COMMON))})\s*\(")
 # Numbers that Qt gives.
 NUMBERS = {"count", "currentIndex", "index", "length"}
 # How a list, an object without functions of Qt, and the answer of a server start.
@@ -101,8 +105,10 @@ class Region:
     # The names that it declares, and those in the objects that it makes: `{ width: 5 }`.
     locals: set = field(default_factory=set)
     keys: set = field(default_factory=set)
-    # The members that it gives a value: `values.width = 5`.
-    sets: set = field(default_factory=set)
+    # Where it can give first values to a new object, and whether that is sure: `(start, end, is_sure)`.
+    gives: list = field(default_factory=list)
+    # Whether it can do so in a way that we cannot hear, as in `const make = page.createObject`.
+    hides_creator: bool = False
     # The names that it gives a binding, each after the id of its object or "": `card.title = Qt.binding(...)`. Both are "" for one that it does not tell.
     bound: set = field(default_factory=set)
     # How each value starts that it gives to a name.
@@ -197,6 +203,7 @@ class Reader:
             region.calls |= self.params
             region.uses |= self.params
             region.has_effect = "(" in params
+            region.hides_creator = any(re.search(rf"\b{word}\b", read_escapes(params)) for word in CREATORS)
             if "[" in params:
                 region.lookups.add("")
         self.words = {token.text for token in self.tokens}
@@ -302,17 +309,30 @@ class Reader:
         return before.text in (";", "}", ")", "else", "do") or self.tokens[at].is_on_new_line and (
             before.text in LINE_ENDS or before.ends_expression and before.text not in KEYWORDS)
 
-    def find_set(self, at):
-        """The name after the last point that the sign at `at` changes, as in `card.x = 5`, `card["x"] += 5`, `card.x++` and `++card.x`."""
-        if self.text(at) in ("++", "--") and not (at and self.tokens[at - 1].ends_expression and not self.tokens[at].is_on_new_line):
-            end = at + 1
-            while self.text(end + 1) in (".", "?.", "[", "("):
-                end = end + 2 if self.text(end + 1) in (".", "?.") else self.pairs.get(end + 1, end + 1)
-        else:
-            end = at - 1
-        if self.text(end) == "]":
-            return self.text(end - 1).strip("\"'")
-        return self.text(end) if self.is_member(end) else ""
+    def read_creator(self, at):
+        """Reads a use of one of the `CREATORS`. The preview hears what it gives while the app runs, because the values can come from anywhere."""
+        name, before, after, first = self.text(at), self.text(at - 1), self.text(at + 1), at + 1
+        is_member, place = self.is_member(at), CREATORS[name]
+        if not is_member and (after == ":" and before in ("{", ",") or before == "function"):
+            return
+        if after in (".", "?.") and self.text(at + 2) in ("apply", "call"):
+            first, place = at + 3, -1
+        elif after == "?.":
+            first = at + 2
+        if self.text(first) != "(":
+            # `leg.push` can be a number of the app, and `stack.push` is a function of a `StackView` here.
+            self.region.hides_creator |= after != "=" and (self.text(at - 2) in self.doc.ids if name in COMMON else is_member or not self.is_local(at))
+            return
+        if not is_member and self.text(self.pairs.get(first, first) + 1) == "{":
+            # `{ push(page) { ... } }`
+            return
+        for count, start in enumerate([*self.split(first)]):
+            while self.text(start) == ".":
+                # `...values`
+                start, place = start + 1, -1
+            end = self.find_end(start)
+            if count >= place and end > start and (end > start + 1 or self.tokens[start].kind == "word"):
+                self.region.gives.append((self.tokens[start].start, self.tokens[end - 1].end, place >= 0))
 
     def find_bound(self, at):
         """The id and the name that get a binding from the `Qt.binding` at `at`. Only a value of an object uses a binding up, so it must not be able to go to
@@ -358,10 +378,9 @@ class Reader:
             if name == "\\":
                 # `Qt.b\u0069nding`
                 region.bound.add(("", ""))
+                region.hides_creator = True
             if name in ASSIGNS and not self.is_inner_change(at):
                 region.has_effect = True
-            if name in ASSIGNS:
-                region.sets.add(self.find_set(at))
             return
         if token.kind == "text" and re.search(r"\bbinding\b", read_escapes(name)):
             # `Qt["binding"]`, and `Qt.createQmlObject("...")`
@@ -369,11 +388,17 @@ class Reader:
         if token.kind == "text" and before == "[":
             # `this["text"]`
             region.words.add(name[1:-1])
+            region.hides_creator |= after == "]" and read_escapes(name[1:-1]) in CREATORS and at > 1 and self.tokens[at - 2].ends_expression
+        if token.kind == "text" and (found := HIDDEN_CREATOR.search(read_escapes(name[1:-1]))):
+            # The code that a tool made can have a text with code for a list.
+            region.hides_creator |= bool(self.doc.root) or found[0].rstrip("( ") not in COMMON
         if token.kind == "text" and after == ":" and before in ("{", ","):
             region.keys.add(read_escapes(name[1:-1]))
         if token.kind != "word" or token.start in self.doc.labels:
             return
         region.words.add(name)
+        if name in CREATORS:
+            self.read_creator(at)
         if before == "get" and after == "(":
             # `{ get title() { ... } }`
             region.keys.add(name)
@@ -386,8 +411,6 @@ class Reader:
         if not is_member and after == ":" and before in ("{", ","):
             region.keys.add(name)
             return
-        if is_call and name in PLACERS:
-            region.keys |= PLACE
         if not is_member and self.is_local(at):
             return
         if not is_member:
@@ -567,6 +590,8 @@ class Traces:
                 yield from wrap_start(region, f"{ours}.enterPaint({names.id(region.node)})")
             elif region.name in self.tracked if region.kind == "function" else region.kind == "handler" and self.runs_alone(region):
                 yield from wrap_start(region, f"{ours}.{names.enter(region)}")
+            for start, end, is_sure in region.gives:
+                yield start, end, f"{ours}.give(", f", {json.dumps(is_sure)})"
 
 
 # What `runtime.js` shares, in a QML file. Qt 6.12 hides `JSON` and the other global names from a handler that runs while the first row of a view

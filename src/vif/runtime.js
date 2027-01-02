@@ -6,7 +6,7 @@
 var isFirst = !JSON.vif || JSON.vif.isIdle;
 var shared = !isFirst && JSON.vif || (JSON.vif = {
 	readTexts: readTexts, show: show, takePicture: takePicture, press: press, keep: keep, askKeeper: askKeeper, readPlace: readPlace, setPlace: setPlace,
-	makeCodes: makeCodes, open: open, openScript: openScript, enter: enter, enterPaint: enterPaint, update: update,
+	makeCodes: makeCodes, open: open, openScript: openScript, enter: enter, enterPaint: enterPaint, give: give, update: update,
 	// False while an update runs: a new value must then be there at once.
 	get isMoving() { return !still.count; }
 });
@@ -104,6 +104,8 @@ var changed = [];
 // While the bindings of changed code run again, the function that one of them must not run again.
 var isCounting = false;
 var refused = "";
+// While a new object gets the updates from before it.
+var isLate = false;
 var still = isFirst && makeCount();
 
 function makeCount() {
@@ -139,6 +141,7 @@ function open(root, name, uids) {
 	unit.name = name;
 	unit.uids = uids;
 	unit.parts = {};
+	unit.firsts = {};
 	units[unit.file] = findLive(unit.file).concat(unit);
 	catchUp(unit);
 }
@@ -195,6 +198,55 @@ function isObject(value) {
 function enter(name, version) {
 	if (!(name in ran) || version < ran[name]) ran[name] = version;
 	lastRun[name] = ++clock;
+}
+
+// By name, the values that the app gave to new objects, or null for values that do not say what the property then has.
+var given = {};
+// No app opens so many pages in one call, and a list of data can have any number. After as many values of one name, each value counts as given.
+var MOST = 100;
+
+function note(name, value) {
+	var values = name in given ? given[name] : given[name] = [];
+
+	if (!values || values.indexOf(value) >= 0) return;
+	if (value === null || typeof value === "object" || typeof value === "function" || values.length === MOST) given[name] = null;
+	else values.push(value);
+}
+
+// `isSure` is true where only values can be. An object of Qt is a page in the other places, for example in `push(page)`.
+function give(value, isSure, depth) {
+	if (value === null || typeof value !== "object") return value;
+	if (!Array.isArray(value) && (isSure || !("objectNameChanged" in value))) {
+		for (var name in value) note(name.split(".")[0], name.indexOf(".") < 0 ? value[name] : null);
+	}
+	if ((depth || 0) > 3) return value;
+	// `push([page, { title: "x" }])`, and `push({ item: page, properties: { title: "x" } })` of Controls 1.
+	if (typeof value.length === "number") {
+		for (var at = 0; at < value.length && at < MOST; at++) give(value[at], false, (depth || 0) + 1);
+	}
+	if (value.properties) give(value.properties, false, (depth || 0) + 1);
+
+	return value;
+}
+
+// Whether the code that made an object gave it the value that a job sets. It throws an error if nothing tells for sure.
+function isGiven(unit, job, now) {
+	var names = job.given.filter(function (name) { return name in given; });
+
+	if (!names.length) return false;
+	// A new object has the value from before the first of its updates.
+	if (isLate) job = unit.firsts[job.uid + job.path] || (unit.firsts[job.uid + job.path] = job);
+	if (job.was && typeof now !== "object" && names.every(function (name) { return given[name]; })) {
+		var was = unit.run(job.was);
+		var values = names.reduce(function (all, name) { return all.concat(given[name]); }, []);
+		// Qt rounds a number for a whole one, and changes a value of another type.
+		var canBeDefault = values.some(function (value) { return typeof value !== typeof was || value === was || typeof was === "number" && !(Math.abs(value - was) >= 1); });
+
+		if (now === was && !canBeDefault) return false;
+		// Only the code that made a new object can have changed it.
+		if (now !== was && isLate && values.indexOf(now) >= 0) return true;
+	}
+	throw Error("code gives " + names[0] + " to an object that it makes");
 }
 
 function enterPaint(canvas) {
@@ -269,6 +321,7 @@ var jobs = {
 		var holder = last ? unit.run("(function (_qo) { with (_qo) { return " + job.path.slice(0, last - 1) + "; } })")(object) : object;
 		var name = job.path.slice(last);
 
+		if (isGiven(unit, job, holder[name])) return function () {};
 		if (hasOwner(object, job.path)) throw Error("what is around it can set its " + job.path);
 		if (name === "text" && "cursorPosition" in object && !object.readOnly) throw Error("a person can change the text of an input");
 
@@ -469,6 +522,7 @@ function update(page, next) {
 	var owners = [];
 
 	updates.push(next);
+	next.given.forEach(function (name) { given[name] = null; });
 	shared.isHalf = false;
 	Object.keys(next.files).forEach(function (file) {
 		units[file] = findLive(file);
@@ -486,6 +540,7 @@ function change(page, owners, all) {
 
 	try {
 		root = page || root;
+		isLate = !page;
 
 		var work = [];
 

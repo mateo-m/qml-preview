@@ -1,10 +1,8 @@
 """Find what else can set a value: Qt itself, the users of a component, a state, a binding or an animation."""
 import re
-from collections import Counter, defaultdict
-from functools import cached_property
-from posixpath import basename
+from collections import defaultdict
 
-from .trace import CREATORS, HOLDS_COMPONENT, Slots, is_unit, list_around, list_regions, read_escapes, read_type
+from .trace import HOLDS_COMPONENT, Slots, is_unit, list_around, list_regions, read_escapes, read_type
 
 
 class Cold(Exception):
@@ -36,7 +34,6 @@ GROUPS = {"anchors", "border", "down", "drag", "easing", "font", "icon", "layer"
 # These set values that they do not name.
 MOVERS = {"ParentChange": ["x", "y", "width", "height", "scale", "rotation"], "PathAnimation": ["x", "y", "rotation"]}
 PICTURE_TYPES = {"AnimatedImage", "BorderImage", "Image"}
-DATA_TYPES = {"ListElement", "QtObject"}
 # Which anchors, together, set a value.
 OWNERS = {
     "width": ({"fill"}, {"left", "right"}), "height": ({"fill"}, {"top", "bottom"}),
@@ -166,44 +163,14 @@ class Files:
         self.is_held = bool(earlier and earlier.is_held) or any(is_held(doc, declared, self.list_bases) for doc in docs.values()) or any(
             overlap(name, path) for _, name, _ in self.deep_aliases for path in self.setters)
         regions = [region for doc in docs.values() for region in list_regions(doc)]
-        self.texts = {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
+        texts = {word for doc in docs.values() for token in doc.tokens if token.kind == "text" for word in re.findall(r"[\w$]+", read_escapes(token.text))}
         # The names that code and aliases use.
-        self.reads = self.texts.union(*(region.words for region in regions))
+        self.reads = texts.union(*(region.words for region in regions))
         self.reads |= {read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
         if earlier:
-            self.texts |= earlier.texts
             self.reads |= earlier.reads
-        self.keys, self.roles, made = self.read_first_values(nodes, regions)
-        if earlier:
-            self.keys |= earlier.keys
-            self.roles |= earlier.roles
-        self.made = made.union(*map(self.list_bases, made))
-        self.makes = made
-
-    @cached_property
-    def named(self):
-        return Counter(name for node in self.files for name in (node.id, *node.declared, *node.functions))
-
-    def count_name(self, name):
-        """How many objects, properties and functions have this name."""
-        return self.named[name]
-
-    @cached_property
-    def given(self):
-        """The names that code can give, in three groups. Those of an object have its number, so that a second one with the same name counts as new. The
-        objects of a new version only have their numbers after the comparison."""
-        return [{(name,) for name in self.keys}, {(name,) for name in self.roles}, {
-            (name, self.files[node], node.uid) for node in self.makes for part in (node, *self.list_bases(node)) for name in part.declared}]
-
-    def read_first_values(self, nodes, regions):
-        """What code can give to an object that it makes: the names that code has in an object or in a text, those that an object of QML gives, and the
-        objects that code can make. The values can come from anywhere, as in `push("Card.qml", rows[at])`, and nothing tells from where."""
-        if not CREATORS & self.reads:
-            return set(), set(), set()
-        roles = {name for node in nodes if self.is_data(node) for name in (*node.values, *node.declared)}
-        made = {node for node in nodes if self.is_component(node) and (
-            self.is_reached(node) if node.parent else self.texts.issuperset(re.findall(r"[\w$]+", basename(self.files[node]).partition(".")[0])))}
-        return self.texts.union(*(region.keys | region.sets for region in regions)), roles, made
+        # Whether code can give first values to an object without a word to us.
+        self.hides_creator = any(region.hides_creator for region in regions) or bool(earlier and earlier.hides_creator)
 
     def find_holders(self, node):
         """The properties that can hold an object as a component. That of a `Repeater` also gets the object that has no property before it, and so can one
@@ -238,19 +205,6 @@ class Files:
             return bool(parent.id or not parent.parent or not self.find_holders(parent) or self.is_reached(parent))
         return any(name.rpartition(".")[2] in self.reads or any(name in part.declared for part in (parent, *self.list_bases(parent)))
                    for name in self.find_holders(node))
-
-    def is_data(self, node):
-        return any(read_type(part) in DATA_TYPES for part in (node, *self.list_bases(node)))
-
-    def is_only_data(self, node):
-        """Whether each object that can be its type is data. A view and a list of values can have the same name."""
-        return all(read_type(part) in DATA_TYPES or any(root is not part for root in self.roots.get(read_type(part), ()))
-                   for part in (node, *self.list_bases(node)))
-
-    def can_make(self, node, name):
-        """Whether code can make an object with a first value of this name. A server can also give the name of a property of the app."""
-        return name in self.keys or name in self.roles and not self.is_only_data(node) or node in self.made and any(
-            name in part.declared for part in (node, *self.list_bases(node)))
 
     def list_users(self, node, seen=()):
         """The object in each file that uses it."""
@@ -347,6 +301,10 @@ class Files:
             overlap(path, other) for part, path, is_own in self.find_places(node, name) if is_own for owner in (part, *self.list_users(part))
             for other in owner.values if owner is not node or not overlap(name, other))
 
+    def list_given(self, node, name):
+        """The names under which the code that makes an object can give it this value."""
+        return sorted({path.partition(".")[0] for part, path, is_own in self.find_places(node, name) if is_own and self.is_component(part)})
+
     def find_paths(self, node, name):
         """All the names of a value, also those that it has through aliases."""
         places = self.find_places(node, name)
@@ -382,7 +340,7 @@ class Files:
                 raise Cold(f"the anchors set {name} at {place}")
         if any(overlap(name, other) for user in users for other in user.values):
             raise Cold(f"{name} at {place} can have another value where the component is used")
-        if not seen and any(is_own and self.is_component(part) and self.can_make(part, path.partition(".")[0]) for part, path, is_own in self.find_places(node, name)):
+        if not seen and self.hides_creator and self.list_given(node, name):
             raise Cold(f"the code that makes the object at {place} can set {name}")
         if seen and any(overlap(name, other) for other in node.values):
             raise Cold(f"{name} at {place} also gets a value through an alias")

@@ -30,6 +30,7 @@ from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
     COMPONENT_NAME,
+    CREATORS,
     KEYWORDS,
     USER_SIGNALS,
     Text,
@@ -219,7 +220,7 @@ def add_script_marks(doc, file, version, traces):
         text.wrap(*call)
     keys = json.dumps([key for name in functions for key in traces.list_keys(name, make_script_key(name))])
     # The engine of a `WorkerScript` does not have `runtime.js`.
-    idle = "{ isIdle: true, openScript: function () {}, enter: function () {} }"
+    idle = "{ isIdle: true, openScript: function () {}, enter: function () {}, give: function (value) { return value; } }"
     opened = f"var {code} = {code}_().openScript({json.dumps(file)}, {keys}, {version}, function (_qt) {{ return eval(_qt); }});"
     # Qt 6 warns about a name of a module that comes after its use. In another script, `.pragma` and "use strict" must be the first.
     first, last = (opened, "") if file.endswith(".mjs") else ("", opened)
@@ -356,9 +357,9 @@ class Comparison:
         return {"trace": self.names.trace(node, function.name), "code": f"function {params} {{{self.text.write(function.start, function.end)}\n}}"}
 
     def refuse_other(self, node):
-        """The app looks for an object of such a component from the outside, and can find another one with its name."""
-        if node.id and self.now.files.count_name(node.id) > 1 and any(not is_unit(part) and self.now.files.is_component(part) for part in list_around(node)):
-            raise Conflict(f"{self.find_place(node)} is in a component, and something else also has the name {node.id}")
+        """The app looks for an object of such a component from the outside. It can find another one with its name there, or a property of Qt."""
+        if node.id and any(not is_unit(part) and self.now.files.is_component(part) for part in list_around(node)):
+            raise Conflict(f"{self.find_place(node)} is in a component that only the type around it makes one, and has the id {node.id}")
 
     def add(self, node, do, used, **fields):
         """`used` has the names in the code of the job."""
@@ -488,7 +489,8 @@ class Comparison:
         self.refuse_conflict(new, name, was and now, place)
         if not now and (not CAN_RESET.fullmatch(name) or name in new.declared):
             raise Cold(f"{place} has no value any more")
-        self.add(new, "set", used, path=name, code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal))
+        self.add(new, "set", used, path=name, given=self.now.files.list_given(new, name),
+                 was=f"({was.text})" if was and was.is_literal else "", code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal))
 
     def refuse_conflict(self, node, name, is_there, place):
         files = self.now.files
@@ -667,7 +669,7 @@ class Hot:
         self.names = {}
         # The names of functions that code on its own can call only since an update. The open files do not tell when these run.
         self.hidden = set()
-        # The names of the values that updates set. A late object first gets the values of the code that makes it, and then those.
+        # The names of the values that updates set. A late object can first get a binding of code, and then those.
         self.paths = set()
         # Whether the app that runs came from the files in `running`.
         self.is_open = False
@@ -692,8 +694,8 @@ class Hot:
             # Qt reads the font at an address one time.
             self.running = self.running.with_name(str(int(self.running.name) + 1))
         for file in [*self.running.rglob("*")]:
-            if file.is_file() and file.relative_to(self.running).as_posix() not in names:
-                self.before[file] = file.read_bytes()
+            if file.is_file() and (name := file.relative_to(self.running).as_posix()) not in names:
+                self.before[name] = file.read_bytes()
                 file.unlink()
         self.docs, self.unreadable = {name: doc for name, doc in self.docs.items() if name in names}, set()
         for name in names:
@@ -710,7 +712,7 @@ class Hot:
             data = self.mark(name).encode() if name.endswith((".qml", *SCRIPTS)) else None
             if target.is_file() and (cmp(source, target) if data is None else target.read_bytes() == data):
                 continue
-            self.before[target] = target.read_bytes() if target.is_file() else None
+            self.before[name] = target.read_bytes() if target.is_file() else None
             target.parent.mkdir(parents=True, exist_ok=True)
             if data is None:
                 copyfile(source, target)
@@ -737,7 +739,7 @@ class Hot:
         if name in self.plain or not (self.folder / name).is_file() or not name.endswith((".qml", *SCRIPTS)):
             return False
         self.plain.add(name)
-        self.before.setdefault(self.running / name, (self.running / name).read_bytes())
+        self.before.setdefault(name, (self.running / name).read_bytes())
         copyfile(self.folder / name, self.running / name)
         return True
 
@@ -754,15 +756,15 @@ class Hot:
         self.plain.discard(name)
         return read_first(name, text)
 
-    def plan(self, before, has_keeper):
-        """The update from the open version, or the reason against one. `before` has the old bytes of each changed file."""
+    def plan(self, before, keeper):
+        """The update from the open version, or the reason against one. `before` has the old bytes of each changed file, and `keeper` is the text of the
+        state keeper or ""."""
         if not self.is_open:
             raise Cold("the last version did not open")
         self.version += 1
-        docs, pictures = {}, []
-        for path, data in before.items():
-            name = path.relative_to(self.folder).as_posix()
-            if data is None or not path.is_file():
+        docs, pictures, names = {}, [], {*self.list_names()}
+        for name, data in before.items():
+            if data is None or name not in names:
                 raise Cold(f"{name} is {'new' if data is None else 'gone'}")
             if name.endswith(PICTURES):
                 pictures.append(name)
@@ -790,8 +792,7 @@ class Hot:
             if name == self.entry and (lost := list_wide_ids(change.gone) & change.new.ids.keys()):
                 raise Cold(f"{name} has a new object for the id {min(lost)}")
             new.refuse_outer_use(name, {node.id for node in (*change.gone, *change.made) if node.id})
-        given = ({name for name, *_ in names - old} for names, old in zip(new.files.given, self.now.files.given, strict=True))
-        if is_given(self.paths, (new.traces.bound - self.now.traces.bound).union(*given)):
+        if is_given(self.paths, new.traces.bound - self.now.traces.bound):
             raise Cold("code can now also give a value that an update set")
         # An item that moved to another place in the files is also made again.
         if any(change.bound and change.gone for change in changes.values()) and any(change.made for change in changes.values()):
@@ -803,7 +804,8 @@ class Hot:
             refuse_drawn(new.docs, name)
         self.paths = self.paths.union(*(change.paths for change in changes.values()))
         return Update(new, {"version": self.version, "files": {name: change.jobs for name, change in changes.items() if change.jobs},
-                            "readers": {name: [*change.list_readers()] for name, change in changes.items() if change.jobs}, "pictures": pictures, "hasKeeper": has_keeper})
+                            "readers": {name: [*change.list_readers()] for name, change in changes.items() if change.jobs}, "pictures": pictures,
+                            "hasKeeper": bool(keeper), "given": find_given(keeper)})
 
     def refuse_unseen(self, docs):
         """What the code of some files does, the preview cannot see."""
@@ -840,6 +842,16 @@ class Hot:
                     if words:
                         found[unquote(words[-1]).rpartition("/")[2]].add(words[0])
         return found
+
+
+def find_given(keeper):
+    """The names that the state keeper can give to a new object. It is not a file of the app, thus the preview does not hear it."""
+    try:
+        regions = list_regions(read_qml(keeper)) if keeper else []
+    except Unreadable:
+        raise Cold("the state keeper has a syntax that the preview does not know") from None
+    words = {word for region in regions for word in region.words | region.keys}
+    return sorted(words - KEYWORDS) if words & CREATORS.keys() else []
 
 
 def list_required(node):

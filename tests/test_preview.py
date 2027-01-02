@@ -363,3 +363,15 @@ def test_a_singleton_that_comes_before_its_user(app):
         assert check.sees("Total 0")
         app.write("app/a/Theme.qml", 'pragma Singleton\nimport QtQuick 2.15\n\nQtObject { propert string word: "Total " }\n')
         assert "app/a/Theme.qml:4" in wait_for_card(check)["place"]
+
+
+def test_a_new_name_with_only_other_capitals(app):
+    app.write("app/Words.qml", 'Title { text: "words" }')
+    app.change("app/main.qml", "            Title { text: app.page }", "            Words {}\n            Title { text: app.page }")
+    with open_hidden(app.folder) as check:
+        assert check.sees("words")
+        (app.folder / "app/Words.qml").rename(app.folder / "app/WORDS.qml")
+        app.change("app/main.qml", "            Words {}\n", "            WORDS {}\n            Title { text: \"new\" }\n")
+        check.wait_for_text("new")
+        assert check.sees("words")
+        assert not check.problem

@@ -1,6 +1,7 @@
 """Hot updates: which changes keep the app that runs, and which open it again."""
 import os
 import sys
+from itertools import pairwise
 from shutil import copyfile
 from time import perf_counter
 
@@ -639,7 +640,7 @@ def test_a_new_page_keeps_its_first_values(app, call):
               {"Card.qml": "import QtQuick 2.15\nText { property string title: 'old'; text: title }"})
     with open_hidden(app.folder) as check:
         assert check.evaluate("pages.currentItem.title") == "mine"
-        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: the code that makes the object at Card.qml:2 can set title"
+        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: code gives title to an object that it makes"
         assert check.evaluate("pages.currentItem.title") == "mine"
 
 
@@ -1128,10 +1129,10 @@ PANE = "Loader { id: pane } Component.onCompleted: "
     "StackView { id: pages; Component.onCompleted: { push('Empty.qml'); pages.replace(pages.currentItem, 'Card.qml', { title: 'set' }, StackView.Immediate) } }",
     "StackView { id: pages; Component.onCompleted: { push('Empty.qml'); pages.replace(null, 'Card.qml', { title: 'set' }) } }",
     f"function show(options = {{ title: 'set' }}) {{ pane.setSource('Card.qml', options) }} {PANE} show()",
-    f"function show(page = pane.setSource('Card.qml', {{ title: 'set' }})) {{}} {PANE} show()",
     f"property var options: ({{ title: 'set' }}); Repeater {{ model: 1; delegate: Item {{ id: options }} }} {PANE} pane.setSource('Card.qml', options)",
-    f"{PANE} pane['setSource']('Card.qml', {{ title: 'set' }})",
-    f"{PANE} {{ const {{ setSource }} = pane; setSource('Card.qml', {{ title: 'set' }}) }}",
+    f"{PANE} pane.setSource.apply(pane, ['Card.qml', {{ title: 'set' }}])",
+    f"{PANE} pane.setSource(...['Card.qml', {{ title: 'set' }}])",
+    "StackView { id: pages; Component.onCompleted: Array.prototype.push.call([], 1) && pages.push.call(pages, 'Card.qml', { title: 'set' }) }",
     f"ListModel {{ id: rows; ListElement {{ title: 'set' }} }} {PANE} pane.setSource('Card.qml', rows.get(0))",
     f"QtObject {{ id: options; property string title: 'set' }} {PANE} pane.setSource('Card.qml', options)",
     f"{PANE} pane.setSource('Card.qml', {{ 'ti\\u0074le': 'set' }})",
@@ -1144,6 +1145,21 @@ def test_code_gives_a_first_value_from_anywhere(app, line):
     with open_hidden(app.folder) as check:
         assert check.read_texts() == ["set"], check.problem
         assert save(check, app, "Card.qml", "letterSpacing: 2", "letterSpacing: 3") == HOT
+        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: code gives title to an object that it makes"
+        assert check.read_texts() == ["set"]
+
+
+@pytest.mark.parametrize("line", [
+    f"function show(page = pane.setSource('Card.qml', {{ title: 'set' }})) {{}} {PANE} show()",
+    f"{PANE} pane['setSource']('Card.qml', {{ title: 'set' }})",
+    f"{PANE} {{ const {{ setSource }} = pane; setSource('Card.qml', {{ title: 'set' }}) }}",
+    f"{PANE} {{ const show = pane.setSource; show('Card.qml', {{ title: 'set' }}) }}",
+    f"{PANE} pane.set\\u0053ource('Card.qml', {{ title: 'set' }})",
+    "StackView { id: pages; Component.onCompleted: { const show = pages.push; show('Card.qml', { title: 'set' }) } }"])
+def test_code_gives_a_first_value_out_of_our_sight(app, line):
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {"Card.qml": FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        assert check.read_texts() == ["set"], check.problem
         assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: the code that makes the object at Card.qml:2 can set title"
         assert check.read_texts() == ["set"]
 
@@ -1152,9 +1168,10 @@ def test_code_gives_a_first_value_from_anywhere(app, line):
 @pytest.mark.parametrize(("code", "x"), [
     ("values.x++", 181), ("++values.x", 181),
     ("values['x'] -= 5", 175), ("const all = [values]; --all[0].x", 179),
-    ("values = Qt.point(180, 0)", 180), ("values = this.mapToItem(null, 180, 0)", 180)])
+    ("if (root.enabled) ++values.x", 181), ("(values.x)++", 181), ("if (!values.x) return", 180),
+    ("values = box.childrenRect", 7), ("values = Qt.point(180, 0)", 180), ("values = this.mapToItem(null, 180, 0)", 180)])
 def test_code_changes_a_first_value_before_it_gives_it(app, code, x, is_late):
-    write_app(app, f"Item {{ id: root; property var made; Component {{ id: page; Card {{}} }}\nfunction open(values) {{ {code}; made = page.createObject(root, values) }} }}", {
+    write_app(app, f"Item {{ id: root; property var made; Item {{ id: box; Item {{ x: 7; width: 1; height: 1 }} }} Component {{ id: page; Card {{}} }}\nfunction open(values) {{ {code}; made = page.createObject(root, values) }} }}", {
         "Card.qml": "import QtQuick 2.15\nItem { x: 0 }"})
     with open_hidden(app.folder) as check:
         if not is_late:
@@ -1165,9 +1182,37 @@ def test_code_changes_a_first_value_before_it_gives_it(app, code, x, is_late):
         assert check.evaluate("made.x") == x
 
 
-@pytest.mark.parametrize("line", ["Card {} Component.onCompleted: console.log({ size: 5 }.size)", "Card {} property var all: []; Component.onCompleted: all.push({ size: 5 })"])
+@pytest.mark.parametrize(("default", "edits", "values", "is_kept", "shown"), [
+    ("title: 'old'", ["'new'"], "{ title: 'set' }", True, "set"),
+    ("title: 'old'", ["'new'", "'last'"], "{ title: 'set' }", True, "set"),
+    ("title: 'old'", ["'new'", "'last'"], "{}", True, "last"),
+    ("title: 'old'", ["'new'"], "{ title: 'old' }", False, "old"),
+    ("title: 'old'", ["'new'"], "{ title: Qt.binding(() => 'old') }", False, "old"),
+    ("title: 'old'", ["'new'"], "{ title: null }", False, ""),
+    ("size: 5", ["6"], "{ size: 5.4 }", False, "5"),
+    ("size: 5", ["6"], "{ size: '5' }", False, "5"),
+    ("size: 5", ["6"], "{ size: 9 }", True, "9")])
+def test_a_page_that_opens_after_an_update_keeps_its_first_values(app, default, edits, values, is_kept, shown):
+    name, value = default.split(": ")
+    write_app(app, "Item { id: root; property var made; Component { id: page; Card {} }\nfunction open(values) { made = page.createObject(root, values) } }", {
+        "Card.qml": f"import QtQuick 2.15\nText {{ property {'int' if name == 'size' else 'string'} {default}; text: {name} }}"})
+    with open_hidden(app.folder) as check:
+        check.evaluate(f"open({{ {name}: {value.replace('old', 'first').replace('5', '50')} }}); made.destroy()")
+        for before, after in pairwise([value, *edits]):
+            assert save(check, app, "Card.qml", f"{name}: {before}", f"{name}: {after}") == HOT
+        check.evaluate(f"open({values})")
+        if not is_kept:
+            check.wait_until(lambda: len(check.updates) > len(edits) + 1, "The app did not open again")
+            check.evaluate(f"open({values})")
+        QtTest.QTest.qWait(200)
+        assert len(check.updates) == len(edits) + 1 + (not is_kept), check.updates
+        assert check.evaluate("made.text") == shown
+
+
+@pytest.mark.parametrize("line", ["Card {} Component.onCompleted: console.log({ size: 5 }.size)", "Card {} property var all: []; Component.onCompleted: all.push({ size: 5 })",
+                                  "StackView { initialItem: 'Card.qml' } property var title: []; Component.onCompleted: title.push(root)"])
 def test_code_gives_no_first_value(app, line):
-    write_app(app, f"Item {{ {line} }}", {"Card.qml": FIRST_VALUE})
+    write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root; {line} }}", {"Card.qml": FIRST_VALUE})
     with open_hidden(app.folder) as check:
         assert save(check, app, "Card.qml", "'old'", "'new'") == HOT
         assert check.read_texts() == ["new"]
@@ -1365,6 +1410,16 @@ def test_a_page_has_the_id_of_something_in_the_file_around_its_own(app, line):
         assert sorted(check.read_texts()) == ["new", "outside"]
 
 
+@pytest.mark.parametrize("edit", [("'old'", "'new'"), ("'old' }", "'new'; Text { text: 'child' } }")])
+@pytest.mark.parametrize("name", ["header", "footer", "background"])
+def test_a_page_has_the_id_of_a_property_of_qt_around_it(app, name, edit):
+    write_app(app, f"import QtQuick.Controls 2.15\nPage {{ id: root; StackView {{ id: stack }} {name}: Text {{ text: 'outside' }}\nNav {{ id: nav; Text {{ id: {name}; text: 'old' }} }} }}", {"Nav.qml": OPEN})
+    with open_hidden(app.folder) as check:
+        check.evaluate("children[0]; nav.open()")
+        save(check, app, "main.qml", *edit)
+        assert check.evaluate(f"{name}.text + {name}.children.length") == "outside0"
+
+
 def test_a_new_child_goes_into_the_page_and_not_into_the_object_with_its_id(app):
     write_app(app, "import QtQuick.Controls 2.15\nItem { StackView { id: stack } Nav { Text { id: title; text: 'old' } } Text { id: title; text: 'outside' } }", {"Nav.qml": OPEN})
     with open_hidden(app.folder) as check:
@@ -1471,7 +1526,7 @@ def test_code_gives_a_first_value_under_another_name(app, line, key, base, card,
     write_app(app, f"Item {{ id: root\n{line.replace('VALUES', f'{{ {key}: {value} }}')} }}", {
         "Heading.qml": f"import QtQuick 2.15\nText {{ id: title; font.letterSpacing: 2; {base} }}", "Card.qml": f"import QtQuick 2.15\nHeading {{ {card} }}"})
     with open_hidden(app.folder) as check:
-        assert save(check, app, "Card.qml" if card else "Heading.qml", old, new).endswith(f"can set {'font.weight' if key == 'highlight' else 'font.bold' if key == 'thickness' else card.partition(':')[0]}")
+        assert save(check, app, "Card.qml" if card else "Heading.qml", old, new) == f"opened again: code gives {key} to an object that it makes"
         assert save(check, app, "Heading.qml", "letterSpacing: 2", "letterSpacing: 3") == HOT
 
 
