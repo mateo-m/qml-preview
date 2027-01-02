@@ -169,8 +169,9 @@ class Files:
         self.reads |= {read_alias(node, name)[1].rpartition(".")[2] for node in nodes for name in node.aliases}
         if earlier:
             self.reads |= earlier.reads
-        # Whether code can give first values to an object without a word to us.
-        self.hides_creator = any(region.hides_creator for region in regions) or bool(earlier and earlier.hides_creator)
+        # Whether code can give first values to an object without a word to us. An app can have its own number with the name `push`.
+        unclear = {name for region in regions for name in region.unclear} - declared - {key for region in regions for key in region.keys}
+        self.hides_creator = bool(unclear) or any(region.hides_creator for region in regions) or bool(earlier and earlier.hides_creator)
 
     def find_holders(self, node):
         """The properties that can hold an object as a component. That of a `Repeater` also gets the object that has no property before it, and so can one

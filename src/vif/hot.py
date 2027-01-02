@@ -15,6 +15,7 @@ import json
 import posixpath
 import re
 from collections import Counter, defaultdict
+from contextlib import suppress
 from copy import copy
 from dataclasses import dataclass
 from filecmp import cmp
@@ -30,7 +31,6 @@ from .syntax import Unreadable, read_qml, read_script
 from .trace import (
     CLOSED,
     COMPONENT_NAME,
-    CREATORS,
     KEYWORDS,
     USER_SIGNALS,
     Text,
@@ -486,10 +486,11 @@ class Comparison:
             self.add(new, "code", used, key=make_key(new, name), code=self.write_answer(now, not is_handled), isHandler=is_handled,
                      trace=self.names.trace(new, name))
             return
-        self.refuse_conflict(new, name, was and now, place)
+        paths = self.refuse_conflict(new, name, was and now, place)
         if not now and (not CAN_RESET.fullmatch(name) or name in new.declared):
             raise Cold(f"{place} has no value any more")
         self.add(new, "set", used, path=name, given=self.now.files.list_given(new, name),
+                 isShared=any(path.rpartition(".")[2] in ("enabled", "visible") for path in paths),
                  was=f"({was.text})" if was and was.is_literal else "", code=self.write_answer(now, True) if now else "", isLiteral=bool(now and now.is_literal))
 
     def refuse_conflict(self, node, name, is_there, place):
@@ -504,6 +505,7 @@ class Comparison:
         self.paths |= paths
         if not is_there and any(overlap(name, other) for base in files.list_bases(node) for other in base.values):
             raise Cold(f"{place} can also have a value in {node.type}")
+        return paths
 
     def write_answer(self, value, is_closure):
         """The code of a value: a function that gives it, or for a handler, code that can read the values of its signal."""
@@ -658,6 +660,15 @@ class Comparison:
         return "import QtQml 2.15 as Vif; " + "".join(f"{line} " for line in read_imports(self.new))
 
 
+def drop_empty(folder):
+    """Windows keeps the capitals of a folder that is there, and a file cannot come in its place."""
+    for path in sorted(folder.rglob("*"), reverse=True):
+        if path.is_dir():
+            # A folder with files stays.
+            with suppress(OSError):
+                path.rmdir()
+
+
 class Hot:
     """`folder` has the files of the open version as the app wrote them, and `running`, a folder in `place`, has them with our additions."""
 
@@ -697,6 +708,7 @@ class Hot:
             if file.is_file() and (name := file.relative_to(self.running).as_posix()) not in names:
                 self.before[name] = file.read_bytes()
                 file.unlink()
+        drop_empty(self.running)
         self.docs, self.unreadable = {name: doc for name, doc in self.docs.items() if name in names}, set()
         for name in names:
             if name.endswith((".qml", *SCRIPTS)):
@@ -778,6 +790,10 @@ class Hot:
         self.refuse_unseen(docs)
         new = Version(self.docs | docs, self.find_names, self.now) if docs else self.now
         self.now.refuse_other_traces(new)
+        new.files.hides_creator |= self.is_deaf(keeper)
+        # An object that comes later can then have a first value from code, and an update sets another one.
+        if self.paths and new.files.hides_creator and not self.now.files.hides_creator:
+            raise Cold("code can now make an object in a way that the preview does not hear")
         changes = {name: Comparison(name, self.now, new, self.version * PARTS, self.hidden) for name in docs}
         for name, change in changes.items():
             change.compare()
@@ -805,7 +821,17 @@ class Hot:
         self.paths = self.paths.union(*(change.paths for change in changes.values()))
         return Update(new, {"version": self.version, "files": {name: change.jobs for name, change in changes.items() if change.jobs},
                             "readers": {name: [*change.list_readers()] for name, change in changes.items() if change.jobs}, "pictures": pictures,
-                            "hasKeeper": bool(keeper), "given": find_given(keeper)})
+                            "hasKeeper": bool(keeper)})
+
+    def is_deaf(self, keeper):
+        """Whether code without our additions can give first values to a new object."""
+        try:
+            doc = read_qml(keeper) if keeper else None
+        except Unreadable:
+            return True
+        regions = list_regions(doc) if doc else []
+        return bool(doc and doc.loads) or any(region.hides_creator or region.unclear for region in regions) or any(
+            region.gives for name in self.plain & self.docs.keys() for region in list_regions(self.docs[name]))
 
     def refuse_unseen(self, docs):
         """What the code of some files does, the preview cannot see."""
@@ -844,14 +870,17 @@ class Hot:
         return found
 
 
-def find_given(keeper):
-    """The names that the state keeper can give to a new object. It is not a file of the app, thus the preview does not hear it."""
+def mark_keeper(keeper):
+    """The text of the state keeper, with our additions where it gives first values to a new object."""
     try:
-        regions = list_regions(read_qml(keeper)) if keeper else []
+        doc = read_qml(keeper.decode("utf-8", "replace"))
     except Unreadable:
-        raise Cold("the state keeper has a syntax that the preview does not know") from None
-    words = {word for region in regions for word in region.words | region.keys}
-    return sorted(words - KEYWORDS) if words & CREATORS.keys() else []
+        return keeper
+    text = Text(doc.text)
+    for region in list_regions(doc):
+        for start, end, is_sure in region.gives:
+            text.wrap(start, end, "JSON.vif.give(", f", {json.dumps(is_sure)})")
+    return text.write().encode()
 
 
 def list_required(node):

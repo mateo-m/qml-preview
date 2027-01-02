@@ -9,7 +9,7 @@ from pathlib import Path
 from shutil import copyfile
 from time import perf_counter, strftime
 
-from .hot import Cold, Hot
+from .hot import Cold, Hot, drop_empty
 from .live import Live
 from .problem import Broken, describe
 from .qt import QtCore
@@ -28,8 +28,10 @@ def put_back(folder, before):
     for name, data in before.items():
         if data is None:
             (folder / name).unlink(missing_ok=True)
+    drop_empty(folder)
     for name, data in before.items():
         if data is not None:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(data)
 
 
@@ -44,6 +46,7 @@ def write_version(files, folder):
                 data = file.read_bytes()
                 file.unlink()
                 before[name] = data
+        drop_empty(folder)
         for name, source in files.items():
             file = folder / name
             is_there = file.is_file()

@@ -365,6 +365,37 @@ def test_a_singleton_that_comes_before_its_user(app):
         assert "app/a/Theme.qml:4" in wait_for_card(check)["place"]
 
 
+def test_a_folder_with_other_capitals(app):
+    app.write("app/Parts/Words.qml", 'import QtQuick 2.15\nimport ".."\nTitle { text: "words" }')
+    app.change("app/main.qml", "import QtQuick 2.15", 'import QtQuick 2.15\nimport "Parts"')
+    app.change("app/main.qml", "            Title { text: app.page }", "            Words {}\n            Title { text: app.page }")
+    with open_hidden(app.folder) as check:
+        assert check.sees("words")
+        (app.folder / "app/Parts").rename(app.folder / "app/parts")
+        app.change("app/main.qml", '"Parts"', '"parts"')
+        check.wait_until(lambda: "parts/Words.qml" in check.preview.hot.list_names(), "No update")
+        app.change("app/parts/Words.qml", '"words"', '"new"')
+        check.wait_for_text("new")
+        assert check.updates[-1] == "hot update"
+
+
+def test_a_folder_takes_the_place_of_a_file(app):
+    app.write("app/data", "one")
+    with open_hidden(app.folder) as check:
+        (app.folder / "app/data").unlink()
+        app.write("app/data/Words.qml", "import QtQuick 2.15\nItem {")
+        app.change("app/main.qml", '"Count "', '"Total "')
+        wait_for_card(check)
+        app.write("app/data/Words.qml", "import QtQuick 2.15\nItem {}")
+        check.wait_for_text("Total 0")
+        (app.folder / "app/data/Words.qml").unlink()
+        (app.folder / "app/data").rmdir()
+        app.write("app/data", "two")
+        app.change("app/main.qml", '"Total "', '"Sum "')
+        check.wait_for_text("Sum 0")
+        assert not check.problem
+
+
 def test_a_new_name_with_only_other_capitals(app):
     app.write("app/Words.qml", 'Title { text: "words" }')
     app.change("app/main.qml", "            Title { text: app.page }", "            Words {}\n            Title { text: app.page }")

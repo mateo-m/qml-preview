@@ -201,7 +201,7 @@ function enter(name, version) {
 }
 
 // By name, the values that the app gave to new objects, or null for values that do not say what the property then has.
-var given = {};
+var given = Object.create(null);
 // No app opens so many pages in one call, and a list of data can have any number. After as many values of one name, each value counts as given.
 var MOST = 100;
 
@@ -213,18 +213,31 @@ function note(name, value) {
 	else values.push(value);
 }
 
+// Does not run a getter, because the code of the app must run as often as without us.
+function readPlain(object, name) {
+	var found = Object.getOwnPropertyDescriptor(object, name);
+
+	return found && "value" in found ? found.value : null;
+}
+
 // `isSure` is true where only values can be. An object of Qt is a page in the other places, for example in `push(page)`.
 function give(value, isSure, depth) {
 	if (value === null || typeof value !== "object") return value;
-	if (!Array.isArray(value) && (isSure || !("objectNameChanged" in value))) {
-		for (var name in value) note(name.split(".")[0], name.indexOf(".") < 0 ? value[name] : null);
+
+	var isQt = "objectNameChanged" in value;
+
+	if (!Array.isArray(value) && (isSure || !isQt)) {
+		for (var name in value) note(name.split(".")[0], isQt || name.indexOf(".") >= 0 ? null : readPlain(value, name));
 	}
-	if ((depth || 0) > 3) return value;
+	if (isQt || (depth || 0) > 3) return value;
+
 	// `push([page, { title: "x" }])`, and `push({ item: page, properties: { title: "x" } })` of Controls 1.
-	if (typeof value.length === "number") {
-		for (var at = 0; at < value.length && at < MOST; at++) give(value[at], false, (depth || 0) + 1);
+	var length = readPlain(value, "length");
+
+	if (typeof length === "number") {
+		for (var at = 0; at < length && at < MOST; at++) give(readPlain(value, String(at)), false, (depth || 0) + 1);
 	}
-	if (value.properties) give(value.properties, false, (depth || 0) + 1);
+	give(readPlain(value, "properties"), false, (depth || 0) + 1);
 
 	return value;
 }
@@ -234,6 +247,8 @@ function isGiven(unit, job, now) {
 	var names = job.given.filter(function (name) { return name in given; });
 
 	if (!names.length) return false;
+	// What is around an object can also hide it or turn it off, thus the value of now does not tell what the code gave.
+	if (job.isShared) throw Error("code gives " + names[0] + " to an object that it makes");
 	// A new object has the value from before the first of its updates.
 	if (isLate) job = unit.firsts[job.uid + job.path] || (unit.firsts[job.uid + job.path] = job);
 	if (job.was && typeof now !== "object" && names.every(function (name) { return given[name]; })) {
@@ -522,7 +537,6 @@ function update(page, next) {
 	var owners = [];
 
 	updates.push(next);
-	next.given.forEach(function (name) { given[name] = null; });
 	shared.isHalf = false;
 	Object.keys(next.files).forEach(function (file) {
 		units[file] = findLive(file);

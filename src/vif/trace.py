@@ -109,6 +109,8 @@ class Region:
     gives: list = field(default_factory=list)
     # Whether it can do so in a way that we cannot hear, as in `const make = page.createObject`.
     hides_creator: bool = False
+    # The names in `COMMON` that it reads without a call, for something that can be a number of the app.
+    unclear: set = field(default_factory=set)
     # The names that it gives a binding, each after the id of its object or "": `card.title = Qt.binding(...)`. Both are "" for one that it does not tell.
     bound: set = field(default_factory=set)
     # How each value starts that it gives to a name.
@@ -297,7 +299,10 @@ class Reader:
     def find_end(self, at):
         """Where a part ends in its brackets."""
         while at < len(self.tokens) and self.text(at) not in (",", ")", "]", "}"):
-            at = self.pairs.get(at, at) + 1
+            end, at = self.tokens[at].end, self.pairs.get(at, at) + 1
+            # The words in the `${}` of a template come after it.
+            while at < len(self.tokens) and self.tokens[at].start < end:
+                at += 1
         return at
 
     def starts_statement(self, at):
@@ -320,8 +325,18 @@ class Reader:
         elif after == "?.":
             first = at + 2
         if self.text(first) != "(":
+            holder = self.pairs.get(at - 2, at - 2)
+            if after == "=" or not is_member and self.is_local(at):
+                return
+            # `[].push`, `"".replace` and `Array.prototype.push`
+            if is_member and (self.text(holder) == "prototype" or self.tokens[holder].kind == "text" or self.text(holder) == "[" and not (
+                    holder and self.tokens[holder - 1].ends_expression)):
+                return
             # `leg.push` can be a number of the app, and `stack.push` is a function of a `StackView` here.
-            self.region.hides_creator |= after != "=" and (self.text(at - 2) in self.doc.ids if name in COMMON else is_member or not self.is_local(at))
+            if name not in COMMON or is_member and self.text(at - 2) in {"this", "view", *self.doc.ids}:
+                self.region.hides_creator = True
+            else:
+                self.region.unclear.add(name)
             return
         if not is_member and self.text(self.pairs.get(first, first) + 1) == "{":
             # `{ push(page) { ... } }`
@@ -332,7 +347,7 @@ class Reader:
                 start, place = start + 1, -1
             end = self.find_end(start)
             if count >= place and end > start and (end > start + 1 or self.tokens[start].kind == "word"):
-                self.region.gives.append((self.tokens[start].start, self.tokens[end - 1].end, place >= 0))
+                self.region.gives.append((self.tokens[start].start, max(token.end for token in self.tokens[start:end]), place >= 0))
 
     def find_bound(self, at):
         """The id and the name that get a binding from the `Qt.binding` at `at`. Only a value of an object uses a binding up, so it must not be able to go to

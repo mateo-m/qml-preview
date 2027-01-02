@@ -6,7 +6,7 @@ from functools import cache
 from pathlib import Path
 
 from . import qt, stand_ins_folder
-from .hot import SCRIPTS, Cold
+from .hot import SCRIPTS, Cold, mark_keeper
 from .preview import LATE, NO_KEEPER, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, QtGui, QtQml, QtQuick, delete, evaluate, qml_folder
@@ -281,7 +281,7 @@ class WindowPreview(Preview):
                 if path:
                     part = parts[str(path)] = QtQml.QQmlComponent(engine, engine)
                     if path == self.config.keeper:
-                        part.setData(self.keeper_text, QtCore.QUrl.fromLocalFile(str(path)))
+                        part.setData(mark_keeper(self.keeper_text), QtCore.QUrl.fromLocalFile(str(path)))
                     else:
                         load_part(part, path)
             errors = [part.errors() for part in parts.values() if part.isError()]

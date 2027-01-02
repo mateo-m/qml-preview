@@ -13,7 +13,7 @@ from threading import Thread
 from . import qt
 from .build import NO_CONSOLE
 from .debugger import Debugger
-from .hot import SCRIPTS, Cold
+from .hot import SCRIPTS, Cold, mark_keeper
 from .preview import LATE, NO_KEEPER, NOTHING_OPEN, SINGLETON, Preview
 from .problem import Broken, describe
 from .qt import QtCore, Signal, wait
@@ -230,7 +230,7 @@ class ProgramPreview(Preview):
             if not self.config.keeper or not f"{name}/".startswith("keeper/"):
                 return read_file(HERE / name)
             file = self.config.keeper.parent / name[len("keeper/"):]
-            return self.keeper_text if file == self.config.keeper else read_file(file)
+            return mark_keeper(self.keeper_text) if file == self.config.keeper else read_file(file)
         entry = self.config.entry.as_posix()
         if self.root is None and path.endswith(f"/{entry}"):
             self.root = path.removesuffix(entry)

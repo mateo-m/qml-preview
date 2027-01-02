@@ -432,6 +432,9 @@ def test_the_line_that_changes_wins_and_the_rest_is_state(app, body, edit, words
 @pytest.mark.parametrize(("code", "value"), [
     ("const user = { get name() { return ++runs } }; seen = user.name", 1),
     ("const user = { get objectName() { return ++runs }, name: 42 }; seen = user.name + runs", 42),
+    ("[].push({ get name() { return ++runs } }, { get length() { return ++runs } }); seen = runs", 0),
+    ("seen = [].push({ constructor: 1, toString: 2 }, { toString() {} }, Object.create({ hasOwnProperty: 3 }))", 3),
+    ("seen = [].push({ get name() { throw Error('no name') } })", 1),
     pytest.param("const user = { get profile() { return { name: ++runs } } }; seen = user?.profile.name", 1,
                  marks=pytest.mark.skipif("config.getoption('--qt') == 5", reason="Qt 5.15 does not know `?.`")),
 ])
@@ -1139,6 +1142,8 @@ PANE = "Loader { id: pane } Component.onCompleted: "
     f"{PANE} pane.setSource('Card.qml', {{ get title() {{ return 'set' }} }})",
     f"{PANE} pane.setSource('Card.qml', {{ ['ti' + 'tle']: 'set' }})",
     "Component { id: page; Card {} } Component.onCompleted: page.createObject(root, { ['ti' + 'tle']: 'set' })",
+    f"{PANE} {{ const kind = 'Card', rest = '.qml'; pane.setSource(`${{kind}}${{rest}}`, {{ title: 'set' }}) }}",
+    f"{PANE} {{ const all = [], kind = 'Card'; all.push(`/${{kind}}, ${{[1, 2]}}`); pane.setSource('Card.data'.replace('.data', `${{'.qml'}}`), {{ title: `${{'set'}}` }}) }}",
     "property Component page: Card {} Component.onCompleted: page.createObject(root, { ['ti' + 'tle']: 'set' })"])
 def test_code_gives_a_first_value_from_anywhere(app, line):
     write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {"Card.qml": FIRST_VALUE, "Empty.qml": "import QtQuick 2.15\nItem {}"})
@@ -1155,7 +1160,11 @@ def test_code_gives_a_first_value_from_anywhere(app, line):
     f"{PANE} {{ const {{ setSource }} = pane; setSource('Card.qml', {{ title: 'set' }}) }}",
     f"{PANE} {{ const show = pane.setSource; show('Card.qml', {{ title: 'set' }}) }}",
     f"{PANE} pane.set\\u0053ource('Card.qml', {{ title: 'set' }})",
-    "StackView { id: pages; Component.onCompleted: { const show = pages.push; show('Card.qml', { title: 'set' }) } }"])
+    "StackView { id: pages; Component.onCompleted: { const show = pages.push; show('Card.qml', { title: 'set' }) } }",
+    "StackView { id: pages; Component.onCompleted: { const nav = pages, show = nav.push; show('Card.qml', { title: 'set' }) } }",
+    "StackView { id: pages; Component.onCompleted: { const show = this.push; show('Card.qml', { title: 'set' }) } }",
+    "StackView { id: pages; Component.onCompleted: { const show = push; show('Card.qml', { title: 'set' }) } }",
+    "StackView { id: pages; function open(nav) { (nav.depth ? nav.replace : nav.push)('Card.qml', { title: 'set' }) } Component.onCompleted: open(pages) }"])
 def test_code_gives_a_first_value_out_of_our_sight(app, line):
     write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root\n{line} }}", {"Card.qml": FIRST_VALUE})
     with open_hidden(app.folder) as check:
@@ -1210,7 +1219,10 @@ def test_a_page_that_opens_after_an_update_keeps_its_first_values(app, default, 
 
 
 @pytest.mark.parametrize("line", ["Card {} Component.onCompleted: console.log({ size: 5 }.size)", "Card {} property var all: []; Component.onCompleted: all.push({ size: 5 })",
-                                  "StackView { initialItem: 'Card.qml' } property var title: []; Component.onCompleted: title.push(root)"])
+                                  "StackView { initialItem: 'Card.qml' } property var title: []; Component.onCompleted: title.push(root)",
+                                  # A number of the app with the name of a function, and functions of a list and of a text.
+                                  "Card {} property var leg: ({ push: 5 }); property int size: leg.push",
+                                  "Card {} property var all: [[].push, ''.replace, Array.prototype.push]"])
 def test_code_gives_no_first_value(app, line):
     write_app(app, f"import QtQuick.Controls 2.15\nItem {{ id: root; {line} }}", {"Card.qml": FIRST_VALUE})
     with open_hidden(app.folder) as check:
@@ -1285,6 +1297,47 @@ function go() {{ children[1].show() }} }}""", {})
         save(check, app, "main.qml", "console.log('open')", "sourceComponent.createObject(root, values)")
         check.evaluate("go()")
         assert check.read_texts() == ["new", "set"]
+
+
+def test_an_older_update_gives_way_when_code_starts_to_make_the_component_out_of_our_sight(app):
+    write_app(app, "Item { id: root; property string seen; Component { id: page; Card {} } function go() { seen = page.createObject(root, { title: 'set' }).text } }", {"Card.qml": FIRST_VALUE})
+    with open_hidden(app.folder) as check:
+        assert save(check, app, "Card.qml", "'old'", "'new'") == HOT
+        save(check, app, "main.qml", "seen = page.createObject", "const make = page.createObject; seen = make")
+        check.evaluate("go()")
+        assert check.evaluate("seen") == "set"
+
+
+@pytest.mark.parametrize("is_late", [False, True])
+@pytest.mark.parametrize("name", ["visible", "enabled", "shown"])
+def test_code_gives_a_value_that_also_comes_from_around_the_object(app, name, is_late):
+    path = "visible" if name == "shown" else name
+    write_app(app, f"Item {{ id: root; property var made; Item {{ id: box; {path}: false }} Component {{ id: page; Card {{}} }}\nfunction open() {{ made = page.createObject(box, {{ {name}: true }}) }} }}", {
+        "Card.qml": f"import QtQuick 2.15\nItem {{ property alias shown: self.visible; id: self; {path}: false }}"})
+    with open_hidden(app.folder) as check:
+        if not is_late:
+            check.evaluate("open()")
+        save(check, app, "Card.qml", f"{path}: false", f"{path}: !true")
+        if not check.evaluate("Boolean(made)"):
+            check.evaluate("open()")
+        QtTest.QTest.qWait(200)
+        if not check.evaluate("Boolean(made)"):
+            check.evaluate("open()")
+        assert check.evaluate(f"(box.{path} = true, made.{path})") is True
+
+
+@pytest.mark.parametrize("values", ["JSON.parse(text)", "app.route", "{ title: JSON.parse(text).title }"])
+def test_a_state_keeper_gives_a_first_value(app, values):
+    write_app(app, "Item { property var route: ({ title: 'set' }); property Component page: Card {} }", {"Card.qml": FIRST_VALUE})
+    app.write("preview/State.qml", "import QtQuick 2.15\nItem { property var app; signal restored(); function read() { return JSON.stringify(app.route) } "
+              f"function restore(text) {{ app.page.createObject(app, {values}); restored() }} }}")
+    app.configure(keeper="preview/State.qml")
+    with open_hidden(app.folder) as check:
+        check.press(Qt.Key_F5)
+        check.wait_for_text("set")
+        assert save(check, app, "Card.qml", "letterSpacing: 2", "letterSpacing: 3") == HOT
+        assert save(check, app, "Card.qml", "'old'", "'new'") == "opened again: code gives title to an object that it makes"
+        check.wait_for_text("set")
 
 
 @pytest.mark.parametrize("has_two_saves", [False, True])
